@@ -1,0 +1,97 @@
+#if DEBUG
+import AppKit
+import CShim
+import DevToolsCore
+import SwiftUI
+
+/// `DevTools --snapshot <folder>` draws the app's own views into PNG files and quits.
+@MainActor
+enum Snapshot {
+    static func run(_ dir: URL, dark: Bool) async {
+        Page.allCases.forEach(Features.shared.debugShow)
+        let l = [Login(title: "Example", url: "https://example.com", user: "me@example.com", password: "x"), Login(title: "Test server", user: "admin", password: "x")]
+        ConfigStore.shared.load()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        for s in ["let x = 42", "https://example.com/docs", "Second line of notes"] { ClipboardStore.shared.debugAdd(s) }
+        await StorageStore.shared.debugFill()
+        let reader = ProcReader(); _ = reader.sample(); try? await Task.sleep(for: .seconds(1)); EnergyTracker.shared.debugRecord(reader.sample().joules)
+        await shoot(CurveEditor(points: .constant(FanController.shared.curve), now: 62) {}.padding(), CGSize(width: 700, height: 230), dir.appending(path: "curve.png"), wait: 0.5)
+        for p in Page.allCases {
+            if p == .passwords { Passwords.shared.debugOpen(l) }
+            await shoot(MainView(page: p), CGSize(width: 980, height: 660), dir.appending(path: "\(p.rawValue).png"), wait: [.overview, .fans, .battery, .processes, .homebrew].contains(p) ? 4 : 1)
+        }
+        await shoot(QuickPanel { _ in }, nil, dir.appending(path: "panel.png"), wait: 3)
+        await shoot(ClipPickerView(), nil, dir.appending(path: "picker.png"), wait: 1)
+        BatteryGuard.shared.debugAlert("/Applications/Vorssaint.app"); await shoot(GuardView(), nil, dir.appending(path: "guard.png"), wait: 0.6)
+        await Switcher.shared.debugFill(); await shoot(SwitcherView(width: 1200, height: 700), CGSize(width: 900, height: 290), dir.appending(path: "switcher.png"), wait: 0.6)
+        let m = IslandModel.shared
+        m.expanded = true
+        for t in IslandModel.Tab.allCases { m.tab = t; await shoot(IslandView(), IslandModel.open, dir.appending(path: "island-\(t.rawValue).png"), wait: t == .stats ? 4 : 0.6) }
+        m.expanded = false; m.timerEnd = .now.addingTimeInterval(900)
+        await shoot(IslandView(), m.size, dir.appending(path: "island-closed.png"), wait: 0.6)
+        exit(0)
+    }
+    /// Reads real data and changes nothing.
+    static func selftest() async {
+        let r = HardwareReader(); _ = await r.read(); try? await Task.sleep(for: .seconds(1.5)); let h = await r.read()
+        print("cpu", h.cpu, "gpu", h.gpu, "mem", Fmt.bytes(h.mem), "cpuT", h.cpuTemp ?? -1, "gpuT", h.gpuTemp ?? -1, "hot", h.hottest ?? -1, "fan", h.fans, "W", h.watts ?? -1)
+        print("battery", h.battery)
+        let p = ProcReader(); _ = p.sample(); try? await Task.sleep(for: .seconds(2)); let t0 = Date(); let e = p.sample()
+        print("procs", e.rows.count, "pass", Int(Date.now.timeIntervalSince(t0) * 1000), "ms; top:", e.joules.sorted { $0.value > $1.value }.prefix(5).map { "\(EnergyTracker.name($0.key)) \(Fmt.num($0.value, 2))J" })
+        let s = ProcessStore(); await s.loadPorts(); print("ports", s.ports.count, s.ports.prefix(3).map { "\($0.port) \($0.process)" })
+        let u = Uninstaller.shared; await u.load(); let t1 = Date(), all = Uninstaller.searchAll(u.apps)
+        print("apps", u.apps.count, "matched in", Int(Date.now.timeIntervalSince(t1) * 1000), "ms")
+        for a in u.apps where ["Vorssaint", "Bruno", "Dia"].contains(a.name) { print(a.name, all[a.url.path]!.map { "\($0.1.rawValue): \($0.0.path)" }) }
+        for d in ["/Applications/Vorssaint.app", "/opt/homebrew"] { let t = Date(), z = dt_dir_size(d, nil); print("size", d, z.bytes / 1024, "KB files", z.files, "denied", z.denied, Int(Date.now.timeIntervalSince(t) * 1000), "ms") }
+        await Brew.shared.check(update: false); print("brew", Brew.shared.packages.count, Brew.shared.error ?? "ok")
+        exit(0)
+    }
+    /// `DevTools --selftest2 <Burner.app> <empty folder>`: the parts added in 0.2, on throwaway files and a throwaway app.
+    static func selftest2(_ burner: String, _ dir: String) async {
+        if burner == "switcher" {
+            let t = Date(), l = await Switcher.shared.debugList(); print("switcher", Int(Date.now.timeIntervalSince(t) * 1000), "ms", l)
+            Switcher.shared.begin(back: false, windows: false); try? await Task.sleep(for: .seconds(1)); print("open", Switcher.shared.entries.map(\.name), "at", Switcher.shared.index); Switcher.shared.cancel(); print("closed", !Switcher.shared.active); exit(0)
+        }
+        func state(_ p: Int32) -> String { var i = proc_bsdinfo(); return proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &i, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 ? (i.pbi_status == 4 ? "stopped" : "running") : "gone" }
+        let g = BatteryGuard.shared, pids = BatteryGuard.pids(burner)
+        print("guard pids", pids.count, pids.map(state)); g.debugHold(burner); try? await Task.sleep(for: .seconds(1)); print("held", g.held.count, pids.map(state))
+        g.release(burner); try? await Task.sleep(for: .seconds(0.5)); print("released", g.held.count, pids.map(state))
+        g.debugHold(burner); UserDefaults.standard.setJSON(g.held, "guard.held"); g.recover(); try? await Task.sleep(for: .seconds(0.5)); print("recovered", pids.map(state))
+        print("mayHold", BatteryGuard.mayHold("/System/Library/CoreServices/MenuBarAgent.app"), BatteryGuard.mayHold("/usr/bin/x"), BatteryGuard.mayHold(burner))
+        let f = dir + "/.netrc", l = dir + "/link"
+        do {
+            try ConfigStore.write("machine a login b password c\n", to: f, secret: true); try FileManager.default.createSymbolicLink(atPath: l, withDestinationPath: f)
+            try ConfigStore.write("machine z login b password c\n", to: l, secret: true)
+            print("config", (try FileManager.default.attributesOfItem(atPath: f))[.posixPermissions] as? Int == 0o600, (try? FileManager.default.destinationOfSymbolicLink(atPath: l)) != nil, try String(contentsOfFile: f, encoding: .utf8).contains("machine z"), "versions", ConfigStore.versions(l).count)
+            ConfigStore.versions(l).forEach { try? FileManager.default.removeItem(at: $0) }; ConfigStore.versions(f).forEach { try? FileManager.default.removeItem(at: $0) }
+        } catch { print("config error", error) }
+        print("zsh bad:", await ConfigStore.check("if [[ a ]]; then\n", .zsh) ?? "nil", "| good:", await ConfigStore.check("alias a=b\n", .zsh) ?? "nil")
+        let t = Date(), src = await ConfigStore.source(""); print("source", src.status, Int(Date.now.timeIntervalSince(t) * 1000), "ms, output lines", src.output.split(separator: "\n").count)
+        ConfigStore.shared.load(); print("config groups", ConfigStore.shared.groups.map { "\($0.name) \($0.files.count)" })
+        Sound.shared.show(true); try? await Task.sleep(for: .seconds(0.3)); let s = Sound.shared; print("sound", s.devices.map(\.name), "vol", s.outputVolume ?? -1, "mic", s.inputVolume ?? -1, "apps", s.apps.map { $0.name + ($0.playing ? "*" : "") }, "permission", Sound.permission)
+        let t2 = Date(), sw = await Switcher.shared.debugList(); print("switcher", Int(Date.now.timeIntervalSince(t2) * 1000), "ms", sw)
+        print("macOS shortcuts", HotKeys.system().map(\.label).sorted().joined(separator: " ")); print("clashes", HotKeys.all.compactMap { a in HotKeys.shared.combo(a).flatMap { c in let o = HotKeys.shared.owners(of: c, except: a.id); return o.isEmpty ? nil : "\(a.title): \(o)" } })
+        let img = NSImage(size: NSSize(width: 500, height: 120), flipped: false) { r in NSColor.white.setFill(); r.fill(); ("Halo dunia 123\nBaris kedua" as NSString).draw(in: r.insetBy(dx: 20, dy: 20), withAttributes: [.font: NSFont.systemFont(ofSize: 30), .foregroundColor: NSColor.black]); return true }
+        print("ocr", OCR.read(img.cgImage(forProposedRect: nil, context: nil, hints: nil)!, OCR.Options()).replacingOccurrences(of: "\n", with: " / "))
+        NowPlaying.shared.start(); try? await Task.sleep(for: .seconds(2.5)); let n = NowPlaying.shared; print("music active", n.active, "playing", n.playing, "app", (n.app as NSString).lastPathComponent, "cover", n.artwork != nil, "length", Int(n.duration)); n.stop()
+        BatteryHealth.refresh(); try? await Task.sleep(for: .seconds(1.5)); print("health", BatteryHealth.percent ?? -1)
+        exit(0)
+    }
+    private static func shoot(_ v: some View, _ size: CGSize?, _ url: URL, wait: Double) async {
+        let c = NSHostingController(rootView: v), w = NSWindow(contentViewController: c)
+        w.styleMask = size == nil || size!.height < 300 ? [.borderless] : [.titled, .closable, .resizable, .fullSizeContentView]
+        w.isReleasedWhenClosed = false
+        if size != nil { c.sizingOptions = [] }
+        w.setContentSize(size ?? c.view.fittingSize); w.orderFrontRegardless()
+        try? await Task.sleep(for: .seconds(wait))
+        if let f = w.contentView?.superview ?? w.contentView, let rep = f.bitmapImageRepForCachingDisplay(in: f.bounds) {
+            f.cacheDisplay(in: f.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        }
+        w.contentViewController = nil; w.orderOut(nil)
+    }
+}
+extension EnergyTracker { func debugRecord(_ j: [String: Double]) { debugAdd(j) } }
+extension ClipboardStore { func debugAdd(_ s: String) { debugInsert(s) } }
+#endif

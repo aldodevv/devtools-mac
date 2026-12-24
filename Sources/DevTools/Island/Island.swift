@@ -1,0 +1,371 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor @Observable
+final class IslandModel {
+    static let shared = IslandModel()
+    enum Tab: String, CaseIterable, Codable { case music, timer, shelf, clipboard, stats
+        var icon: String {
+            switch self { case .music: "music.note"; case .timer: "timer"; case .shelf: "tray"; case .clipboard: "doc.on.clipboard"; case .stats: "gauge.with.dots.needle.50percent" }
+        }
+        var title: String { rawValue.capitalized }
+    }
+    struct Flash: Equatable { let icon: String, text: String; let good: Bool }
+    var expanded = false
+    var dropping = false
+    var tab = Tab.music
+    var notch = CGSize(width: 185, height: 32)
+    var hasNotch = true
+    var flash: Flash?
+    var shelf: [URL] = []
+    struct Options: Codable, Equatable { var hidden: Set<Tab> = [], music = true, charging = true, awake = true, hover = true, delay = 100.0, glass = false }
+    var options: Options = UserDefaults.standard.json("island", Options.self) ?? Options() {
+        didSet { UserDefaults.standard.setJSON(options, "island"); if options.music != oldValue.music { IslandController.shared.updateMusic() }; if !tabs.contains(tab) { tab = tabs[0] } }
+    }
+    var tabs: [Tab] { let t = Tab.allCases.filter { !options.hidden.contains($0) }; return t.isEmpty ? [.stats] : t }
+    var timerEnd: Date?
+    var timerLength = 0.0
+
+    var active: Bool { flash != nil || timerEnd != nil || NowPlaying.shared.playing || (options.awake && Tools.shared.awake) }
+    var wing: CGFloat { flash != nil || timerEnd != nil ? 62 : 40 }
+    static let open = CGSize(width: 540, height: 172)
+    var size: CGSize { expanded ? Self.open : CGSize(width: notch.width + (active ? wing * 2 : 0), height: notch.height) }
+}
+
+@MainActor
+final class IslandController {
+    static let shared = IslandController()
+    private var panel: NSPanel?, pending: DispatchWorkItem?, flashItem: DispatchWorkItem?, countdown: Timer?, observer: NSObjectProtocol?
+    private let model = IslandModel.shared
+
+    func start() {
+        guard panel == nil else { return }
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 3)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.isReleasedWhenClosed = false
+        p.hidesOnDeactivate = false; p.isMovable = false; p.animationBehavior = .none
+        p.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        p.contentView = IslandContainer(rootView: IslandView())
+        panel = p
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in MainActor.assumeIsolated { IslandController.shared.place() } }
+        updateMusic()
+        PowerEvents.shared.add("island") { b, change in
+            guard change, IslandModel.shared.options.charging else { return }
+            IslandController.shared.flash(.init(icon: b.plugged ? "bolt.fill" : "battery.75percent", text: "\(b.percent)%", good: b.plugged))
+        }
+        place(); watch()
+    }
+    func updateMusic() { panel != nil && model.options.music ? NowPlaying.shared.start() : NowPlaying.shared.stop() }
+    func stop() {
+        guard let p = panel else { return }
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        PowerEvents.shared.remove("island")
+        NowPlaying.shared.stop(); cancelTimer()
+        model.expanded = false; p.orderOut(nil); p.contentView = nil; panel = nil
+    }
+    /// Re-place the panel when an activity starts or ends.
+    private func watch() {
+        withObservationTracking { _ = model.active; _ = model.wing } onChange: {
+            Task { @MainActor in let me = IslandController.shared; guard me.panel != nil else { return }; if !me.model.expanded { me.place() }; me.watch() }
+        }
+    }
+    private func place() {
+        guard let p = panel, let s = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.screens.first else { return }
+        if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
+            model.hasNotch = true; model.notch = CGSize(width: s.frame.width - l.width - r.width, height: s.safeAreaInsets.top)
+        } else { model.hasNotch = false; model.notch = CGSize(width: 90, height: max(24, NSStatusBar.system.thickness)) }
+        let z = model.size
+        p.setFrame(CGRect(x: s.frame.midX - z.width / 2, y: s.frame.maxY - z.height, width: z.width, height: z.height), display: true)
+        // Without a notch there is nothing to extend, so stay out of the menu bar until needed.
+        if model.hasNotch || model.active || model.expanded { p.orderFrontRegardless() } else { p.orderOut(nil) }
+    }
+
+    func hover(_ inside: Bool) {
+        pending?.cancel()
+        if inside, !model.options.hover { return }
+        let w = DispatchWorkItem { MainActor.assumeIsolated { IslandController.shared.set(inside) } }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? model.options.delay / 1000 : 0.25), execute: w)
+    }
+    func set(_ open: Bool, tab: IslandModel.Tab? = nil) {
+        guard let p = panel else { return }
+        if let tab { model.tab = tab }
+        if !open, tab == nil, p.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) { return }
+        guard open != model.expanded else { return }
+        if open {
+            if tab == nil { model.tab = NowPlaying.shared.active ? .music : model.timerEnd != nil ? .timer : model.shelf.isEmpty ? model.tab : .shelf }
+            if !model.tabs.contains(model.tab) { model.tab = model.tabs[0] }
+            // Grow the window first, animate inside it, and shrink it only when the animation is over.
+            let saved = model.expanded; model.expanded = true; place(); model.expanded = saved
+            withAnimation(.spring(duration: 0.32, bounce: 0.18)) { model.expanded = true }
+        } else {
+            withAnimation(.smooth(duration: 0.22)) { model.expanded = false; model.dropping = false } completion: {
+                MainActor.assumeIsolated { if !IslandModel.shared.expanded { IslandController.shared.place() } }
+            }
+        }
+    }
+    func flash(_ f: IslandModel.Flash) {
+        guard panel != nil else { return }
+        flashItem?.cancel(); model.flash = f
+        let w = DispatchWorkItem { MainActor.assumeIsolated { IslandModel.shared.flash = nil } }
+        flashItem = w; DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
+
+    func startTimer(minutes: Double) {
+        cancelTimer()
+        model.timerLength = minutes * 60; model.timerEnd = .now.addingTimeInterval(minutes * 60)
+        countdown = .scheduledTimer(withTimeInterval: minutes * 60, repeats: false) { _ in
+            MainActor.assumeIsolated {
+                IslandController.shared.cancelTimer(); NSSound(named: "Glass")?.play()
+                IslandController.shared.flash(.init(icon: "bell.fill", text: "Done", good: true))
+            }
+        }
+    }
+    func cancelTimer() { countdown?.invalidate(); countdown = nil; model.timerEnd = nil }
+}
+
+/// Handles hover and file drops itself, because SwiftUI ignores both in windows that are not active.
+final class IslandContainer: NSView {
+    init(rootView: some View) {
+        super.init(frame: .zero)
+        let h = NSHostingView(rootView: rootView)
+        h.sizingOptions = []; h.safeAreaRegions = []
+        h.autoresizingMask = [.width, .height]; h.frame = bounds
+        addSubview(h)
+        registerForDraggedTypes([.fileURL])
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    required init?(coder: NSCoder) { nil }
+    override func mouseEntered(with event: NSEvent) { IslandController.shared.hover(true) }
+    override func mouseDown(with event: NSEvent) { if !IslandModel.shared.expanded { IslandController.shared.set(true) } else { super.mouseDown(with: event) } }
+    override func hitTest(_ p: NSPoint) -> NSView? { IslandModel.shared.expanded ? super.hitTest(p) : (bounds.contains(convert(p, from: superview)) ? self : nil) }
+    override func mouseExited(with event: NSEvent) { IslandController.shared.hover(false) }
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        IslandModel.shared.dropping = true; IslandController.shared.set(true, tab: .shelf); return .copy
+    }
+    override func draggingExited(_ s: NSDraggingInfo?) { IslandModel.shared.dropping = false; IslandController.shared.hover(false) }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool {
+        let u = s.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        let m = IslandModel.shared
+        m.shelf += u.filter { !m.shelf.contains($0) }; m.dropping = false
+        return !u.isEmpty
+    }
+}
+
+struct IslandView: View {
+    @State private var m = IslandModel.shared
+    var body: some View {
+        let r: CGFloat = m.expanded ? 26 : 11
+        ZStack(alignment: .top) {
+            let shape = UnevenRoundedRectangle(bottomLeadingRadius: r, bottomTrailingRadius: r, style: .continuous)
+            if m.expanded, m.options.glass { shape.fill(.black.opacity(0.35)).glassEffect(.regular, in: shape) } else { shape.fill(.black) }
+            if m.expanded { IslandOpen().transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top))) }
+            else if m.active { IslandWings().transition(.opacity) }
+        }
+        .frame(width: m.size.width, height: m.size.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .foregroundStyle(.white).environment(\.colorScheme, .dark)
+    }
+}
+
+private struct IslandWings: View {
+    @State private var m = IslandModel.shared
+    @State private var music = NowPlaying.shared
+    var body: some View {
+        HStack(spacing: 0) {
+            left.frame(width: m.wing); Spacer(minLength: 0); right.frame(width: m.wing)
+        }
+        .font(.system(size: 12, weight: .semibold)).frame(height: m.notch.height)
+    }
+    @ViewBuilder private var left: some View {
+        if let f = m.flash { Image(systemName: f.icon).foregroundStyle(f.good ? .green : .white) }
+        else if m.timerEnd != nil { Image(systemName: "timer").foregroundStyle(.orange) }
+        else if music.playing { Cover(size: 20) }
+        else { Image(systemName: "cup.and.saucer.fill").foregroundStyle(.orange) }
+    }
+    @ViewBuilder private var right: some View {
+        if let f = m.flash { Text(f.text).monospacedDigit() }
+        else if let e = m.timerEnd { Text(timerInterval: Date.now...max(e, .now)).monospacedDigit().foregroundStyle(.orange).multilineTextAlignment(.center) }
+        else if music.playing { Bars().frame(width: 16, height: 12) }
+        else { Circle().fill(.orange).frame(width: 5, height: 5) }
+    }
+}
+
+private struct Cover: View {
+    let size: CGFloat
+    @State private var music = NowPlaying.shared
+    var body: some View {
+        Group {
+            if let a = music.artwork { Image(nsImage: a).resizable() }
+            else { Image(systemName: "music.note").font(.system(size: size * 0.45)).frame(width: size, height: size).background(.white.opacity(0.14)) }
+        }
+        .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * 0.22))
+    }
+}
+
+/// Drawn by the window server at a low frame rate, so the app itself stays asleep.
+private struct Bars: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView(); v.wantsLayer = true
+        for i in 0..<4 {
+            let l = CALayer()
+            l.backgroundColor = NSColor.systemGreen.cgColor; l.cornerRadius = 1.25
+            l.frame = CGRect(x: Double(i) * 4.2, y: 0, width: 2.5, height: 12)
+            let a = CAKeyframeAnimation(keyPath: "transform.scale.y")
+            a.values = [[0.3, 0.9, 0.5, 0.3], [0.8, 0.35, 1, 0.8], [0.5, 1, 0.4, 0.5], [0.9, 0.5, 0.75, 0.9]][i]
+            a.duration = 0.9 + Double(i) * 0.13; a.repeatCount = .infinity; a.isRemovedOnCompletion = false
+            a.preferredFrameRateRange = CAFrameRateRange(minimum: 8, maximum: 15, preferred: 12)
+            l.add(a, forKey: "bars"); v.layer?.addSublayer(l)
+        }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) {}
+}
+
+private struct IslandOpen: View {
+    @State private var m = IslandModel.shared
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 2) {
+                ForEach(m.tabs, id: \.self) { t in
+                    Button { m.tab = t } label: {
+                        Image(systemName: t.icon).font(.system(size: 11, weight: .semibold)).frame(width: 28, height: 22)
+                            .background(m.tab == t ? .white.opacity(0.18) : .clear, in: .capsule).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(m.tab == t ? .white : .white.opacity(0.55)).help(t.title).accessibilityLabel(t.title)
+                }
+                Spacer()
+                Button { AppDelegate.shared.openWindow(.island) } label: { Image(systemName: "gearshape").frame(width: 28, height: 22).contentShape(.rect) }
+                    .buttonStyle(.plain).foregroundStyle(.white.opacity(0.55)).help("Settings").accessibilityLabel("Dynamic Island settings")
+            }
+            .frame(height: max(m.notch.height, 28)).padding(.horizontal, 14)
+            Group {
+                switch m.tab {
+                case .music: MusicTab(); case .timer: TimerTab(); case .shelf: ShelfTab(); case .clipboard: ClipTab(); case .stats: StatsTab()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20).padding(.bottom, 12)
+        }
+        .frame(width: IslandModel.open.width, height: IslandModel.open.height)
+    }
+}
+
+private struct Hint: View {
+    let icon: String, text: String
+    var body: some View { VStack(spacing: 8) { Image(systemName: icon).font(.title2); Text(text).font(.callout) }.foregroundStyle(.white.opacity(0.55)) }
+}
+
+private struct MusicTab: View {
+    @State private var music = NowPlaying.shared
+    @State private var m = IslandModel.shared
+    var body: some View {
+        if !music.active { Hint(icon: "music.note", text: music.failed ? "macOS did not allow reading what is playing" : m.options.music ? "Play something in any app" : "Music is off in the settings") } else {
+            HStack(spacing: 16) {
+                Cover(size: 72)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(music.title).font(.headline).lineLimit(1)
+                    Text(music.artist).font(.callout).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
+                    if music.duration > 0 {
+                        Group { if let s = music.started { ProgressView(timerInterval: s...s.addingTimeInterval(music.duration), countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() } } else { ProgressView(value: min(1, music.elapsed / music.duration)) } }.tint(.white).frame(maxWidth: 220).padding(.top, 4)
+                    }
+                }.onTapGesture { if !music.app.isEmpty { NSWorkspace.shared.open(URL(filePath: music.app)) } }
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    control("backward.fill", "Previous", .previous, 15)
+                    control(music.playing ? "pause.fill" : "play.fill", music.playing ? "Pause" : "Play", .toggle, 24)
+                    control("forward.fill", "Next", .next, 15)
+                }
+            }
+        }
+    }
+    private func control(_ icon: String, _ label: String, _ cmd: NowPlaying.Command, _ size: CGFloat) -> some View {
+        Button { music.send(cmd) } label: { Image(systemName: icon).font(.system(size: size)).frame(width: 40, height: 40).contentShape(.rect) }
+            .buttonStyle(.plain).accessibilityLabel(label)
+    }
+}
+
+private struct TimerTab: View {
+    @State private var m = IslandModel.shared
+    var body: some View {
+        if let e = m.timerEnd {
+            HStack(spacing: 20) {
+                Text(timerInterval: Date.now...max(e, .now)).font(.system(size: 44, weight: .light)).monospacedDigit()
+                Spacer()
+                Button("Cancel") { IslandController.shared.cancelTimer() }.buttonStyle(.glass)
+            }
+        } else {
+            HStack(spacing: 8) {
+                ForEach([5, 15, 25, 45, 60], id: \.self) { n in
+                    Button { IslandController.shared.startTimer(minutes: Double(n)) } label: {
+                        VStack(spacing: 0) { Text("\(n)").font(.title2.weight(.medium)).monospacedDigit(); Text("min").font(.caption).foregroundStyle(.white.opacity(0.55)) }
+                            .frame(maxWidth: .infinity).frame(height: 62).background(.white.opacity(0.1), in: .rect(cornerRadius: 14)).contentShape(.rect)
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+}
+
+private struct ShelfTab: View {
+    @State private var m = IslandModel.shared
+    var body: some View {
+        if m.shelf.isEmpty || m.dropping {
+            Hint(icon: "tray.and.arrow.down", text: m.dropping ? "Drop to keep it here" : "Drag files onto the notch to hold them")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(RoundedRectangle(cornerRadius: 14).strokeBorder(.white.opacity(m.dropping ? 0.6 : 0.2), style: .init(lineWidth: 1, dash: [5])))
+        } else {
+            HStack {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(m.shelf, id: \.self) { u in
+                            VStack(spacing: 4) {
+                                Image(nsImage: Icons.of(u.path)).resizable().frame(width: 44, height: 44)
+                                Text(u.lastPathComponent).font(.caption).lineLimit(1).truncationMode(.middle).frame(width: 72)
+                            }
+                            .onDrag { NSItemProvider(contentsOf: u) ?? NSItemProvider() }
+                            .onTapGesture(count: 2) { NSWorkspace.shared.open(u) }
+                            .contextMenu { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([u]) }; Button("Remove") { m.shelf.removeAll { $0 == u } } }
+                        }
+                    }
+                }
+                Button("Clear") { m.shelf = [] }.buttonStyle(.glass).controlSize(.small)
+            }
+        }
+    }
+}
+
+private struct ClipTab: View {
+    @State private var store = ClipboardStore.shared
+    var body: some View {
+        if store.history.items.isEmpty { Hint(icon: "doc.on.clipboard", text: "What you copy shows up here") } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(store.history.items) { c in
+                        Button { store.write(c.content); HUD.show("Copied", "checkmark") } label: {
+                            ClipPreview(clip: c).font(.caption).padding(9).frame(width: 118, height: 92, alignment: .topLeading)
+                                .background(.white.opacity(0.1), in: .rect(cornerRadius: 12)).contentShape(.rect)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct StatsTab: View {
+    @State private var s = Sampler.shared
+    var body: some View {
+        HStack(spacing: 0) {
+            ring("CPU", s.cpu / 100, Fmt.pct(s.cpu))
+            ring("GPU", s.gpu / 100, Fmt.pct(s.gpu))
+            ring("Memory", Double(s.memUsed) / Double(s.memTotal), Fmt.pct(Double(s.memUsed) / Double(s.memTotal) * 100))
+            ring("CPU temp", (s.cpuTemp ?? 0) / 110, s.cpuTemp.map { "\(Int($0))°" } ?? "–")
+            if let f = s.fans.first { ring("Fan", f.max > 0 ? f.rpm / f.max : 0, f.rpm < 1 ? "Off" : Fmt.num(f.rpm)) }
+        }
+        .onAppear { s.begin() }.onDisappear { s.end() }
+    }
+    private func ring(_ t: String, _ v: Double, _ text: String) -> some View {
+        VStack(spacing: 7) { Ring(value: v, text: text).frame(width: 62, height: 62); Text(t).font(.caption).foregroundStyle(.white.opacity(0.6)) }.frame(maxWidth: .infinity)
+    }
+}
