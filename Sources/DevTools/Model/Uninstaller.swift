@@ -24,7 +24,8 @@ final class Uninstaller {
                 for u in DiskScan.children(r) {
                     let list = u.pathExtension == "app" ? [u] : (u.hasDirectoryPath ? DiskScan.children(u).filter { $0.pathExtension == "app" } : [])
                     for a in list {
-                        guard let b = Bundle(url: a), let id = b.bundleIdentifier, !id.hasPrefix("com.apple."), id != AppID.app else { continue }
+                        // Safari is only a link to the sealed part of macOS.
+                        guard (try? a.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true, let b = Bundle(url: a), let id = b.bundleIdentifier, id != AppID.app else { continue }
                         let i = b.infoDictionary ?? [:]
                         out.append(InstalledApp(url: a, bundleID: id, name: a.deletingPathExtension().lastPathComponent, version: i["CFBundleShortVersionString"] as? String ?? ""))
                     }
@@ -46,7 +47,9 @@ final class Uninstaller {
             let info = Bundle(url: app.url)?.infoDictionary ?? [:]
             let names = [app.name, info["CFBundleName"] as? String, info["CFBundleDisplayName"] as? String].compactMap { $0 }
             let me = AppIdentity(bundleID: app.bundleID, names: Array(Set(names)), groups: groups(app.url)), others = ids.subtracting([app.bundleID])
-            return (app.url.path, entries.compactMap { u, n in LeftoverMatcher.match(n, app: me, otherIDs: others).map { (u, $0) } })
+            return (app.url.path, entries.compactMap { u, n in LeftoverMatcher.match(n, app: me, otherIDs: others).map { (u, $0) } }
+                // Names like “Developer” also belong to macOS folders. For Apple apps only an exact match counts.
+                .filter { !app.bundleID.hasPrefix("com.apple.") || $0.1 == .bundleID })
         }, uniquingKeysWith: { a, _ in a })
     }
     nonisolated private static func groups(_ url: URL) -> [String] {

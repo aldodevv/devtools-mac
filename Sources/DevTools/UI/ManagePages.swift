@@ -27,8 +27,11 @@ struct StoragePage: View {
         .padding(20)
         .task { s.refreshVolume(); if !s.scanned, !s.scanning { await s.scan() } }
         .confirmationDialog("Move \(s.pickedRoots.count) items (\(Fmt.bytes(s.pickedBytes))) to the Trash?", isPresented: $confirm) {
-            Button("Move to Trash", role: .destructive) { Task { await s.trash() } }
-        } message: { Text("You can put them back from the Trash.") }
+            Button(s.warnings.isEmpty ? "Move to Trash" : "Move to Trash anyway", role: .destructive) { Task { await s.trash() } }
+        } message: {
+            let w = s.warnings
+            Text((w.prefix(5) + (w.count > 5 ? ["And \(w.count - 5) more warnings."] : []) + ["You can put them back from the Trash."]).joined(separator: "\n"))
+        }
     }
     private var title: String { switch s.filter { case .all: "Largest first"; case .safe: "Safe to clean"; case .kind(let k): k.rawValue } }
 
@@ -52,7 +55,6 @@ struct StoragePage: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 ForEach(StorageKind.allCases) { k in
                     chip(k.rawValue, s.kinds[k] ?? 0, on: s.filter == .kind(k)) { RoundedRectangle(cornerRadius: 3).fill(k.color).frame(width: 10, height: 10) } action: { choose(k) }
-                        .disabled(k == .system)
                 }
             }
             let safe = s.safeNodes.reduce(0) { $0 + $1.bytes }
@@ -66,7 +68,7 @@ struct StoragePage: View {
         }
     }
     private func dimmed(_ k: StorageKind) -> Bool { if case .kind(let f) = s.filter { f != k } else { false } }
-    private func choose(_ k: StorageKind) { guard k != .system else { return }; s.filter = s.filter == .kind(k) ? .all : .kind(k) }
+    private func choose(_ k: StorageKind) { s.filter = s.filter == .kind(k) ? .all : .kind(k) }
     private func chip<I: View>(_ name: String, _ bytes: UInt64, on: Bool, @ViewBuilder icon: () -> I, action: @escaping () -> Void) -> some View {
         let i = icon()
         return Button(action: action) {
@@ -92,7 +94,8 @@ struct StoragePage: View {
                 if s.moving { ProgressView().controlSize(.small) }
                 Button("Move to Trash…") { confirm = true }.buttonStyle(.borderedProminent).disabled(s.moving || s.scanning)
             } else if !s.failures.isEmpty {
-                Notice(text: "\(s.failures.count) items need an administrator. Delete them in Finder.", icon: "lock")
+                Notice(text: "\(s.failures.count) items belong to an administrator. Finder will ask for your password.", icon: "lock")
+                Button("Continue with Finder…") { Task { await s.trashWithFinder() } }.controlSize(.small).disabled(s.moving)
                 Button("Show") { NSWorkspace.shared.activateFileViewerSelecting(s.failures) }.controlSize(.small)
             } else if let m = s.message { Notice(text: m) }
             else if s.denied > 0 {
@@ -123,6 +126,7 @@ private struct StorageLine: View {
                 Text(row.name).lineLimit(1).truncationMode(.middle)
                 if !row.detail.isEmpty { Text(row.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
+            if let w = row.rule.warning { Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange).help(w).accessibilityLabel("Warning: \(w)") }
             if let t = row.tag { Text(t).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 7).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize() }
             if s.loading.contains(row.id) { ProgressView().controlSize(.mini) }
             Spacer(minLength: 8)

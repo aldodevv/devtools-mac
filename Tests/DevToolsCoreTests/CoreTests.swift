@@ -84,12 +84,14 @@ final class CoreTests: XCTestCase {
     }
     func testTrashRules() {
         let r = { StoragePolicy.rule($0, home: "/Users/me") }
-        for p in ["/Users/me/Library/Caches/com.acme", "/Users/me/Library/Developer/Xcode/DerivedData", "/Users/me/.npm/_cacache", "/Users/me/.cache/uv"] { XCTAssertEqual(r(p), .safe, p) }
-        for p in ["/Applications/Bruno.app", "/Applications/Tools/X.app", "/Users/me/Downloads/a.zip", "/Users/me/code/app/node_modules"] { XCTAssertEqual(r(p), .ask, p) }
-        for p in ["/", "/Users/me", "/Users/me/", "/Users/me/Documents", "/Users/me/.ssh", "/Users/me/.ssh/id", "/Users/me/.npm", "/Users/me/.cache", "/Users/me/Library", "/Users/me/Library/Caches",
-                  "/Users/me/Library/Caches/com.apple.Safari", "/Users/me/Library/Application Support/x", "/Users/me/Library/Mobile Documents/a", "/Users/me/Pictures/Photos Library.photoslibrary",
-                  "/Users/me/Pictures/Photos Library.photoslibrary/originals", "/Users/me/code/app/.git", "/Users/me/Downloads/../.ssh", "/System/Library", "/opt/homebrew/bin", "/Users/meow/Downloads/a",
-                  "/Applications", "/Applications/Utilities", "/Applications/A.app/Contents"] { XCTAssertFalse(r(p).allowed, p) }
+        for p in ["/Users/me/Library/Caches/com.acme", "/Users/me/Library/Developer/Xcode/DerivedData", "/Users/me/.npm/_cacache", "/Users/me/.cache", "/Users/me/.cache/uv"] { XCTAssertEqual(r(p), .safe, p) }
+        for p in ["/Applications/Bruno.app", "/Applications/Xcode.app", "/Applications/Tools/X.app", "/Users/me/Downloads/a.zip", "/Users/me/a.zip", "/Users/me/code", "/Users/me/.gradle", "/Users/me/Library/Application Support/Acme",
+                  "/Users/me/Library/Application Support/com.apple.wallpaper", "/Users/me/Library/Application Support/com.apple.wallpaper/aerials", "/Users/Shared/x"] { XCTAssertEqual(r(p), .ask, p) }
+        for p in ["/Users/me/.ssh", "/Users/me/.ssh/id", "/Users/me/Library/Caches/com.apple.Safari", "/Users/me/Library/Keychains/x", "/Users/me/Library/Containers/com.apple.mail", "/Users/me/Library/Group Containers/group.com.apple.notes", "/Users/me/Library/Containers",
+                  "/Users/me/Library/Mobile Documents/com~apple~CloudDocs", "/Users/me/Pictures/Photos Library.photoslibrary", "/Users/me/code/app/.git", "/Users/me/Library/Application Support/DevTools/Vault/lock.json",
+                  "/Library/Java", "/Library/Application Support/Acme", "/opt/homebrew", "/usr/local/bin", "/Applications/A.app/Contents"] { XCTAssertNotNil(r(p).warning, p); XCTAssertTrue(r(p).allowed, p) }
+        for p in ["", "/", "/System", "/System/Applications/Chess.app", "/System/Library/Desktop Pictures", "/usr/bin/x", "/bin", "/Library", "/Library/Apple/x", "/Applications", "/Applications/Utilities", "/Users", "/Users/me", "/Users/me/", "/Users/other/a", "/Users/meow/Downloads/a",
+                  "/Users/me/Documents", "/Users/me/Library", "/Users/me/Library/Caches", "/Users/me/Library/Application Support", "/Users/me/.Trash", "/Users/me/Downloads/../.ssh"] { XCTAssertFalse(r(p).allowed, p) }
         XCTAssertEqual(StoragePolicy.roots(["/a/b", "/a/b/c", "/a/bc", "/a/b/c/d"]), ["/a/b", "/a/bc"])
     }
     func testDirectorySizeMatchesDuAndIgnoresLinks() throws {

@@ -84,6 +84,8 @@ final class StorageStore {
     private(set) var failures: [URL] = []
     private(set) var moving = false
     private var top: [DiskNode] = []
+    /// Built into macOS. Shown so nothing looks hidden, but macOS keeps it on a sealed, read-only volume.
+    private var system: [DiskNode] = []
     private var apps: [String: InstalledApp] = [:]
     @ObservationIgnored private var flag = CancelFlag()
 
@@ -100,7 +102,11 @@ final class StorageStore {
     static func kind(_ u: URL) -> StorageKind {
         let p = u.path, h = home.path
         if p.hasPrefix("/Applications") || p.hasPrefix(h + "/Applications") { return .apps }
+        if p.hasPrefix("/System") { return .system }
+        if ["/Library/Caches", "/Library/Logs", "/Library/Updates"].contains(where: p.hasPrefix) { return .caches }
         if p.hasPrefix("/opt") || p.hasPrefix("/Library/Developer") || p.hasPrefix(h + "/Library/Developer") || p.hasPrefix(h + "/Library/Android") { return .developer }
+        if p.hasPrefix("/Library/") { return .appData }
+        if p.hasPrefix("/Users/Shared") { return .other }
         if p.hasPrefix(h + "/Library/Caches") || p.hasPrefix(h + "/Library/Logs") { return .caches }
         if p.hasPrefix(h + "/Library/") { return .appData }
         let n = p.dropFirst(h.count + 1).split(separator: "/").first.map(String.init) ?? ""
@@ -114,7 +120,7 @@ final class StorageStore {
         guard !scanning else { return }
         scanning = true; scanned = false; message = nil; failures = []; refreshVolume()
         let f = CancelFlag(); flag = f
-        kinds = [:]; children = [:]; denied = 0; top = []; leftovers = [:]; safeNodes = []; expanded = []; picked = []
+        kinds = [:]; children = [:]; denied = 0; top = []; system = []; leftovers = [:]; safeNodes = []; expanded = []; picked = []
         await Uninstaller.shared.load()
         let list = Uninstaller.shared.apps
         apps = Dictionary(list.map { ($0.url.path, $0) }, uniquingKeysWith: { a, _ in a })
@@ -124,7 +130,8 @@ final class StorageStore {
         roots += DiskScan.children(h.appending(path: "Library")).filter { u in !logs.contains { $0.lastPathComponent == u.lastPathComponent } }
         roots += logs.flatMap(DiskScan.children)
         roots += DiskScan.children(URL(filePath: "/Applications")) + DiskScan.children(h.appending(path: "Applications"))
-        roots += ["/opt/homebrew", "/Library/Developer"].map { URL(filePath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+        roots += DiskScan.children(URL(filePath: "/Library")).filter { $0.lastPathComponent != "Apple" } + DiskScan.children(URL(filePath: "/Users/Shared"))
+        roots += ["/opt/homebrew", "/usr/local"].map { URL(filePath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
         await DiskScan.measure(roots, flag: f) { [self] n, bad in
             await MainActor.run {
                 kinds[Self.kind(n.url), default: 0] += n.bytes; denied += bad
@@ -134,6 +141,9 @@ final class StorageStore {
         if f.p.pointee == 0 {
             let known = kinds.values.reduce(0, +)
             kinds[.system] = used > known ? used - known : 0
+            let builtIn = DiskScan.children(URL(filePath: "/System/Applications")).filter { $0.lastPathComponent != "Utilities" } + DiskScan.children(URL(filePath: "/System/Applications/Utilities"))
+                + ["Desktop Pictures", "Screen Savers", "Fonts"].map { URL(filePath: "/System/Library/" + $0) }
+            await DiskScan.measure(builtIn, flag: f) { [self] n, _ in await MainActor.run { if n.bytes > 0 { system.append(n) } } }
             // What belongs to each app, and which developer caches can go.
             let found = await Task.detached(priority: .utility) { Uninstaller.searchAll(list) }.value
             var owner: [String: [(String, MatchReason)]] = [:]
@@ -145,7 +155,9 @@ final class StorageStore {
                 .map { h.appending(path: $0) } + DiskScan.children(h.appending(path: ".cache"))
             safeNodes = top.filter { StoragePolicy.rule($0.url.path, home: h.path) == .safe }
             await DiskScan.measure(dev.filter { FileManager.default.fileExists(atPath: $0.path) }, flag: f) { [self] n, _ in await MainActor.run { safeNodes.append(n) } }
-            safeNodes = safeNodes.filter { $0.bytes > 1_000_000 }
+            // A folder and its contents must not count twice.
+            let outer = Set(StoragePolicy.roots(Set(safeNodes.map(\.id))))
+            safeNodes = safeNodes.filter { $0.bytes > 1_000_000 && outer.contains($0.id) }
         }
         scanning = false; scanned = f.p.pointee == 0
         if !scanned { message = "Scan stopped. The numbers are incomplete." }
@@ -187,22 +199,23 @@ final class StorageStore {
 
     private func row(_ n: DiskNode, depth: Int, kind: StorageKind? = nil) -> StorageRow {
         let h = Self.home.path, p = n.url.path
-        var rule = StoragePolicy.rule(p, home: h)
+        let rule = StoragePolicy.rule(p, home: h)
         if let a = apps[p] {
             let data = (leftovers[p] ?? []).reduce(0) { $0 + $1.bytes }
             return StorageRow(url: n.url, name: a.name, detail: data > 0 ? "\(Fmt.bytes(n.bytes)) app, \(Fmt.bytes(data)) data" : "App \(a.version)", bytes: n.bytes + data,
                               kind: .apps, app: a, expandable: data > 0, rule: rule, depth: depth)
         }
-        if n.url.pathExtension == "app" { rule = .locked("Apple app. Remove it in Finder") }
         let parent = n.url.deletingLastPathComponent().path
-        return StorageRow(url: n.url, name: n.url.deletingPathExtension().pathExtension.isEmpty && n.url.pathExtension == "app" ? n.url.deletingPathExtension().lastPathComponent : n.url.lastPathComponent,
-                          detail: depth > 0 ? "" : parent == h ? "Home folder" : parent.replacingOccurrences(of: h, with: "~"), bytes: n.bytes, kind: kind ?? Self.kind(n.url),
-                          expandable: n.isFolder && n.url.pathExtension != "app", rule: rule, depth: depth)
+        return StorageRow(url: n.url, name: n.url.pathExtension == "app" ? n.url.deletingPathExtension().lastPathComponent : n.url.lastPathComponent,
+                          detail: Self.reason(rule) ?? (depth > 0 ? "" : parent == h ? "Home folder" : parent.replacingOccurrences(of: h, with: "~")), bytes: n.bytes, kind: kind ?? Self.kind(n.url),
+                          expandable: n.isFolder && n.url.pathExtension != "app" && Self.kind(n.url) != .system, rule: rule, depth: depth)
     }
+    private static func reason(_ r: TrashRule) -> String? { if case .locked(let w) = r { w } else { nil } }
     func rows(search: String) -> [StorageRow] {
         let base: [DiskNode] = switch filter {
-        case .all: top
+        case .all: search.isEmpty ? top : top + system
         case .safe: safeNodes
+        case .kind(.system): system
         case .kind(let k): top.filter { Self.kind($0.url) == k }
         }
         var out: [StorageRow] = []
@@ -212,7 +225,7 @@ final class StorageStore {
             if let a = r.app {
                 for l in (leftovers[a.url.path] ?? []).sorted(by: { ($0.bytes, $1.id) > ($1.bytes, $0.id) }) {
                     out.append(StorageRow(url: l.url, name: l.url.lastPathComponent, detail: l.url.deletingLastPathComponent().path.replacingOccurrences(of: Self.home.path, with: "~"),
-                                          bytes: l.bytes, kind: Self.kind(l.url), tag: l.reason?.rawValue, rule: .ask, depth: r.depth + 1))
+                                          bytes: l.bytes, kind: Self.kind(l.url), tag: l.reason?.rawValue, rule: StoragePolicy.rule(l.url.path, home: Self.home.path), depth: r.depth + 1))
                 }
             } else { for n in (children[r.id] ?? []).prefix(100) { add(row(n, depth: r.depth + 1, kind: r.kind)) } }
         }
@@ -228,7 +241,21 @@ final class StorageStore {
         guard r.rule.allowed else { return }
         var ids = [r.id]
         if r.app != nil { ids += (leftovers[r.id] ?? []).filter { !on || $0.reason?.preselected == true }.map(\.id); if on, r.expandable { expanded.insert(r.id) } }
-        if on { picked.formUnion(ids) } else { picked.subtract(ids) }
+        if on { picked.formUnion(ids) } else { picked.subtract(ids); release(r.id) }
+    }
+    /// Unticking something inside a ticked folder keeps the rest of that folder ticked.
+    private func release(_ id: String) {
+        var parent = (id as NSString).deletingLastPathComponent
+        while parent.count > 1, !picked.contains(parent) { parent = (parent as NSString).deletingLastPathComponent }
+        guard parent.count > 1 else { return }
+        picked.remove(parent)
+        for c in children[parent] ?? [] where c.id != id && StoragePolicy.rule(c.id, home: Self.home.path).allowed {
+            if id.hasPrefix(c.id + "/") { picked.insert(c.id); release(id) } else { picked.insert(c.id) }
+        }
+    }
+    /// What the user should read before confirming.
+    var warnings: [String] {
+        pickedRoots.compactMap { p in StoragePolicy.rule(p, home: Self.home.path).warning.map { "\((p as NSString).lastPathComponent): \($0)." } }
     }
     func isPicked(_ r: StorageRow) -> Bool {
         var p = r.id
@@ -242,26 +269,47 @@ final class StorageStore {
         for l in leftovers.values.joined() { s[l.id] = l.bytes }
         return s
     }
-    var pickedRoots: [String] { StoragePolicy.roots(picked) }
+    var pickedRoots: [String] { StoragePolicy.roots(picked).filter { StoragePolicy.rule($0, home: Self.home.path).allowed } }
     var pickedBytes: UInt64 { let s = sizes; return pickedRoots.reduce(0) { $0 + (s[$1] ?? 0) } }
 
     func trash() async {
         let roots = pickedRoots
         for p in roots { if let a = apps[p], !NSRunningApplication.runningApplications(withBundleIdentifier: a.bundleID).isEmpty { message = "Quit \(a.name) first."; return } }
         moving = true
-        let s = sizes, r = await Trash.move(roots.map { URL(filePath: $0) }), gone = Set(r.moved.map(\.path))
+        let s = sizes, r = await Trash.move(roots.map { URL(filePath: $0) })
+        failures = r.failed.map(\.0); finish(Set(r.moved.map(\.path)), s)
+    }
+    /// Finder asks for the administrator password itself, so DevTools never sees it.
+    func trashWithFinder() async {
+        moving = true
+        let s = sizes, urls = failures, r = await Trash.finder(urls), gone = Set(urls.map(\.path).filter { !FileManager.default.fileExists(atPath: $0) })
+        failures = urls.filter { !gone.contains($0.path) }
+        finish(gone, s)
+        if gone.isEmpty { message = r.ok ? "Nothing was moved." : "Finder did not move it. \(r.output.contains("-1743") ? "Allow Finder for DevTools in Automation settings." : "")" }
+    }
+    private func finish(_ gone: Set<String>, _ s: [String: UInt64]) {
         let isGone = { (p: String) in gone.contains { p == $0 || p.hasPrefix($0 + "/") } }
         for p in gone { let k = Self.kind(URL(filePath: p)), b = s[p] ?? 0; kinds[k] = (kinds[k] ?? 0) > b ? kinds[k]! - b : 0 }
+        // Folders around a removed item got smaller too.
+        let shrink = { (n: DiskNode) -> DiskNode in
+            let less = gone.filter { $0.hasPrefix(n.id + "/") }.reduce(0) { $0 + (s[$1] ?? 0) }
+            return less == 0 ? n : DiskNode(url: n.url, bytes: n.bytes > less ? n.bytes - less : 0, isFolder: n.isFolder)
+        }
+        top = top.map(shrink); safeNodes = safeNodes.map(shrink); children = children.mapValues { $0.map(shrink) }
         top.removeAll { isGone($0.id) }; safeNodes.removeAll { isGone($0.id) }
         children = children.mapValues { $0.filter { !isGone($0.id) } }
         leftovers = leftovers.mapValues { $0.filter { !isGone($0.id) } }
-        picked = []; failures = r.failed.map(\.0)
-        message = "Moved \(Fmt.bytes(gone.reduce(0) { $0 + (s[$1] ?? 0) })) to the Trash. The space is free once you empty it."
+        picked = []
+        message = gone.isEmpty ? nil : "Moved \(Fmt.bytes(gone.reduce(0) { $0 + (s[$1] ?? 0) })) to the Trash. The space is free once you empty it."
         moving = false
     }
 }
 
 enum Trash {
+    @discardableResult static func finder(_ urls: [URL]) async -> Shell.Result {
+        let list = urls.map { "POSIX file \"\($0.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
+        return await Shell.script("with timeout of 600 seconds\ntell application id \"com.apple.finder\" to delete {\(list)}\nend timeout")
+    }
     /// Everything is recoverable. Items that need an administrator are reported, never forced.
     static func move(_ urls: [URL]) async -> (moved: Set<URL>, failed: [(URL, String)]) {
         await Task.detached(priority: .userInitiated) {

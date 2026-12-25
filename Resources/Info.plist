@@ -13,7 +13,7 @@
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>LSUIElement</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSAppleEventsUsageDescription</key><string>DevTools switches dark mode.</string>
+<key>NSAppleEventsUsageDescription</key><string>DevTools switches dark mode, and asks Finder to move items to the Trash when an administrator password is needed.</string>
 <key>NSDesktopFolderUsageDescription</key><string>DevTools measures folder sizes for the storage page.</string>
 <key>NSDocumentsFolderUsageDescription</key><string>DevTools measures folder sizes for the storage page.</string>
 <key>NSDownloadsFolderUsageDescription</key><string>DevTools measures folder sizes for the storage page.</string>

@@ -236,7 +236,8 @@ struct ToolsPage: View {
 }
 
 struct SettingsPage: View {
-    @State private var login = SMAppService.mainApp.status == .enabled
+    @State private var login = SMAppService.mainApp.status
+    @State private var loginError: String?
     @State private var trusted = Access.accessibility
     @AppStorage("menubar.temp") private var menuTemp = false
     @AppStorage("appearance") private var appearance = "system"
@@ -245,7 +246,9 @@ struct SettingsPage: View {
     var body: some View {
         SettingsScroll {
             Card(title: "Start") {
-                SwitchRow("Open at login", on: Binding(get: { login }, set: { on in try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister(); login = SMAppService.mainApp.status == .enabled }))
+                SwitchRow("Open when the Mac starts", note: "Right after you log in, in the menu bar only", on: Binding(get: { login != .notRegistered && login != .notFound }, set: setLogin))
+                if login == .requiresApproval { HStack { Notice(text: "macOS is blocking it. Allow DevTools under Login Items.", icon: "hand.raised"); Spacer(); Button("Open Settings") { SMAppService.openSystemSettingsLoginItems() }.controlSize(.small) } }
+                if let loginError { StatusLine(text: loginError, good: false) }
                 SwitchRow("CPU temperature in the menu bar", note: "Reads the sensors every 10 seconds", on: Binding(get: { menuTemp }, set: { menuTemp = $0; AppDelegate.shared.updateMenuTemp() }))
             }
             Card(title: "Appearance") {
@@ -259,7 +262,12 @@ struct SettingsPage: View {
                 access("Full Disk Access", "A complete storage scan. Optional", nil, "Privacy_AllFiles")
                 access("Automation", "Dark mode", nil, "Privacy_Automation")
             }
-        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in trusted = Access.accessibility }
+        }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in trusted = Access.accessibility; login = SMAppService.mainApp.status }
+    }
+    private func setLogin(_ on: Bool) {
+        loginError = nil
+        do { try on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() } catch { if SMAppService.mainApp.status != .requiresApproval { loginError = error.localizedDescription } }
+        login = SMAppService.mainApp.status
     }
     private func access(_ t: String, _ d: String, _ ok: Bool?, _ pane: String) -> some View {
         Row(t, note: d) { if ok == true { Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.callout) } else { Button("Open Settings") { Access.openSettings(pane) }.controlSize(.small) } }
