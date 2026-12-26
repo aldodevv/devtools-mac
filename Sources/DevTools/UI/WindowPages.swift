@@ -25,6 +25,7 @@ struct IslandPage: View {
                 Card(title: "Behavior") {
                     SwitchRow("Open when the pointer is over it", note: "When off, click the notch", on: $m.options.hover)
                     if m.options.hover { SliderRow(title: "Wait before opening", range: 0...1000, step: 50, label: "\(Int(m.options.delay)) ms", value: $m.options.delay) }
+                    HStack { Text("Opening animation"); Spacer(); Button("Play") { IslandController.shared.preview() }.controlSize(.small) }
                     SwitchRow("Liquid Glass when open", note: "Black matches the notch better", on: $m.options.glass)
                 }
             }.disabled(!f[.island])
@@ -61,11 +62,13 @@ struct SwitcherPage: View {
             }
             Group {
                 Card(title: "Layout") {
-                    HStack(spacing: 10) { ForEach(Switcher.Layout.allCases, id: \.self) { l in LayoutChoice(layout: l, on: s.options.layout == l) { s.options.layout = l } } }
+                    HStack(spacing: 10) { ForEach(Switcher.Layout.allCases, id: \.self) { l in LayoutChoice(layout: l, on: s.options.layout == l) { s.options.layout = l; s.preview() } } }
+                    Notice(text: "Pick one to see it for a few seconds.")
                     if s.options.layout != .list, !CGPreflightScreenCaptureAccess() { HStack { Notice(text: "Previews need Screen Recording. Without it you see icons.", icon: "lock"); Spacer(); Button("Allow…") { CGRequestScreenCaptureAccess() }.controlSize(.small) } }
                 }
                 Card(title: "Keys") {
                     ChoiceRow("Open with", Switcher.Trigger.allCases.map { ($0, $0.rawValue) }, $s.options.trigger)
+                    if s.options.trigger == .option { HStack { Notice(text: "⌘ Tab still opens the switcher of macOS, which has no layouts.", icon: "exclamationmark.triangle"); Spacer(); Button("Use ⌘ Tab") { s.options.trigger = .command }.controlSize(.small) } }
                     Notice(text: "\(s.options.trigger == .option ? "⌥" : "⌘") ` steps through the windows of the front app. While it is open: ⇧ or ← goes back, W closes, Q quits, Esc cancels.")
                     SwitchRow("Show these hints below the icons", on: $s.options.hints)
                     SwitchRow("Select by pointing", on: $s.options.hover)
@@ -88,8 +91,8 @@ private struct LayoutChoice: View {
             VStack(spacing: 8) {
                 VStack(spacing: 5) {
                     if layout == .previews { HStack(spacing: 5) { ForEach(0..<3) { box($0 == 0, 34, 24) } } }
-                    if layout == .icons { box(true, 34, 22); HStack(spacing: 8) { ForEach(0..<4) { box($0 == 0, 16, 16) } } }
-                    if layout == .list { Capsule().fill(.secondary).frame(width: 50, height: 4); HStack(spacing: 6) { ForEach(0..<4) { box($0 == 0, 16, 16) } } }
+                    if layout == .icons { HStack(spacing: 7) { ForEach(0..<4) { box($0 == 0, 24, 24) } } }
+                    if layout == .list { ForEach(0..<3) { i in HStack(spacing: 5) { box(i == 0, 11, 11); Capsule().fill(i == 0 ? AnyShapeStyle(Color.data) : AnyShapeStyle(.tertiary)).frame(width: 62, height: 5) } } }
                 }.frame(maxWidth: .infinity).frame(height: 62).background(.quaternary, in: .rect(cornerRadius: 9))
                 Text(layout.rawValue).font(.callout.weight(on ? .semibold : .regular))
             }.padding(8).background(on ? AnyShapeStyle(.tint.opacity(0.28)) : AnyShapeStyle(.quinary), in: .rect(cornerRadius: 13)).contentShape(.rect)
@@ -125,14 +128,15 @@ struct SwitcherView: View {
             VStack(spacing: 12) {
                 switch o.layout {
                 case .icons:
-                    if let e { windows(e) }
-                    grid(76) { i, e in Image(nsImage: e.app.icon ?? Icons.of("")).resizable().frame(width: 60, height: 60) }
+                    grid(112) { i, e in Image(nsImage: e.app.icon ?? Icons.of("")).resizable().frame(width: 96, height: 96) }
+                    // Only needed when there is a window to choose.
+                    if let e, e.windows.count > 1 { windows(e) }
                     if let e { Text(title(e)).font(.callout.weight(.medium)).lineLimit(1).frame(maxWidth: 420) }
                 case .previews:
-                    grid(200) { i, e in
+                    grid(256) { i, e in
                         VStack(spacing: 6) {
-                            thumb(e.windows.first, e, 180, 112)
-                            HStack(spacing: 6) { Image(nsImage: e.app.icon ?? Icons.of("")).resizable().frame(width: 16, height: 16); Text(title(e)).font(.caption).lineLimit(1) }.frame(width: 180)
+                            thumb(e.windows.first, e, 240, 150)
+                            HStack(spacing: 6) { Image(nsImage: e.app.icon ?? Icons.of("")).resizable().frame(width: 16, height: 16); Text(title(e)).font(.caption).lineLimit(1) }.frame(width: 240)
                         }
                     }
                 case .list:

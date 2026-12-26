@@ -32,6 +32,23 @@ enum Snapshot {
         await shoot(IslandView(), m.size, dir.appending(path: "island-closed.png"), wait: 0.6)
         exit(0)
     }
+    /// `DevTools --islandframes <folder>`: the opening animation and the three switcher layouts as pictures.
+    static func islandFrames(_ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let m = IslandModel.shared; m.tab = .timer; m.options.glass = true
+        let s = CGSize(width: 600, height: 206), h = NSHostingView(rootView: IslandView().background(.gray)); h.sizingOptions = []
+        let w = NSWindow(contentRect: CGRect(origin: CGPoint(x: 200, y: 200), size: s), styleMask: [.borderless], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false; w.contentView = h; w.orderFrontRegardless(); try? await Task.sleep(for: .seconds(0.5))
+        let t = Date(); withAnimation(.spring(duration: 0.4, bounce: 0.2)) { m.expanded = true }
+        for i in 0..<18 {
+            try? await Task.sleep(for: .milliseconds(30))
+            if let r = h.bitmapImageRepForCachingDisplay(in: h.bounds) { let ms = Int(Date.now.timeIntervalSince(t) * 1000); h.cacheDisplay(in: h.bounds, to: r); try? r.representation(using: .png, properties: [:])?.write(to: dir.appending(path: String(format: "f%02d-%dms.png", i, ms))) }
+        }
+        w.orderOut(nil)
+        let old = Switcher.shared.options
+        for l in Switcher.Layout.allCases { Switcher.shared.options.layout = l; await Switcher.shared.debugFill(); await shoot(SwitcherView(width: 1300, height: 700).background(.gray), CGSize(width: 1200, height: 560), dir.appending(path: "switcher-\(l).png"), wait: 0.6) }
+        Switcher.shared.options = old; exit(0)
+    }
     /// `DevTools --deletetest`: deletes only files it makes itself, in a new temporary folder.
     static func deleteTest() async {
         let f = FileManager.default, d = f.temporaryDirectory.resolvingSymlinksInPath().appending(path: "devtools-\(UUID().uuidString)")

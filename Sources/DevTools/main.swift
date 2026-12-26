@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         #if DEBUG
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--islandframes" { Task { await Snapshot.islandFrames(URL(filePath: CommandLine.arguments[2])) }; return }
         if CommandLine.arguments.contains("--deletetest") { Task { await Snapshot.deleteTest() }; return }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--storageinfo" { Task { await Snapshot.storageInfo(URL(filePath: CommandLine.arguments[2])) }; return }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--selftest2" { Task { await Snapshot.selftest2(CommandLine.arguments[2], CommandLine.arguments[3]) }; return }

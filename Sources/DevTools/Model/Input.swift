@@ -50,6 +50,7 @@ final class InputTap: @unchecked Sendable {
 
     private let switching = OSAllocatedUnfairLock(initialState: false)
     /// The switcher closed for another reason than letting go of the key.
+    func switchingBegan() { switching.withLock { $0 = true } }
     func switchingEnded() { switching.withLock { $0 = false } }
 
     @MainActor func update() {

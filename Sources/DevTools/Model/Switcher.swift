@@ -35,6 +35,8 @@ final class Switcher {
     @ObservationIgnored private var recent: [pid_t] = []
     @ObservationIgnored private var token: NSObjectProtocol?
     var active: Bool { !entries.isEmpty }
+    /// Shown from the settings, without keys.
+    private(set) var demo = false
 
     func track(_ on: Bool) {
         let c = NSWorkspace.shared.notificationCenter
@@ -49,6 +51,7 @@ final class Switcher {
 
     // Called for keys while the trigger is held.
     func begin(back: Bool, windows: Bool) {
+        if demo { cancel(); InputTap.shared.switchingBegan() }
         generation += 1; let g = generation
         steps = back ? -1 : 1; ready = false; released = false; onlyFront = windows; images = [:]
         let o = options, start = Date(), used = recent
@@ -67,6 +70,23 @@ final class Switcher {
             SwitcherPanel.show(); capture()
         }
     }
+    /// Opens the panel for a moment and walks through it, so a layout can be seen before it is used. Never switches by itself.
+    func preview() {
+        if active { cancel() }
+        generation += 1; let g = generation, o = options, used = recent
+        images = [:]; onlyFront = false
+        Task {
+            let list = Self.split(await Self.collect(o, front: false, recent: used), o)
+            guard g == generation, !list.isEmpty else { return }
+            entries = list; ready = true; demo = true; index = 0; window = 0
+            SwitcherPanel.show(); capture()
+            for _ in 0..<4 { try? await Task.sleep(for: .seconds(0.8)); guard g == generation, active else { return }; step(1) }
+            try? await Task.sleep(for: .seconds(1)); if g == generation { cancel() }
+        }
+    }
+    private static func split(_ l: [Entry], _ o: Options) -> [Entry] {
+        o.layout == .icons ? l : l.flatMap { e in e.windows.isEmpty ? [e] : e.windows.map { Entry(id: "\(e.id)-\($0.id)", app: e.app, windows: [$0]) } }
+    }
     func step(_ n: Int) {
         guard ready, !entries.isEmpty else { steps += n; return }
         index = (index + n + entries.count) % entries.count; window = 0; capture()
@@ -78,7 +98,7 @@ final class Switcher {
     }
     func select(_ i: Int, _ w: Int = 0) { index = i; window = w; capture() }
     func release() { if ready { commit() } else { released = true } }
-    func cancel() { generation += 1; entries = []; images = [:]; ready = false; SwitcherPanel.close(); InputTap.shared.switchingEnded() }
+    func cancel() { generation += 1; demo = false; entries = []; images = [:]; ready = false; SwitcherPanel.close(); InputTap.shared.switchingEnded() }
     func commit() {
         guard entries.indices.contains(index) else { return cancel() }
         let e = entries[index], w = e.windows.indices.contains(window) ? e.windows[window] : nil
@@ -110,12 +130,13 @@ final class Switcher {
         guard !wanted.isEmpty else { return }
         Task {
             guard let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return }
-            for w in wanted {
-                guard g == generation, let s = content.windows.first(where: { $0.windowID == w.id }) else { continue }
-                let c = SCStreamConfiguration(), k = min(1, 480 / max(1, max(s.frame.width, s.frame.height)))
+            // All at once, so the last preview does not wait for the ones before it.
+            for w in wanted { Task {
+                guard g == generation, let s = content.windows.first(where: { $0.windowID == w.id }) else { return }
+                let c = SCStreamConfiguration(), k = min(1, 560 / max(1, max(s.frame.width, s.frame.height)))
                 c.width = max(1, Int(s.frame.width * k)); c.height = max(1, Int(s.frame.height * k)); c.showsCursor = false; c.ignoreShadowsSingleWindow = true
                 if let i = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: s), configuration: c), g == generation { images[w.id] = i }
-            }
+            } }
         }
     }
 

@@ -30,6 +30,8 @@ final class IslandModel {
     var active: Bool { flash != nil || timerEnd != nil || NowPlaying.shared.playing || (options.awake && Tools.shared.awake) }
     var wing: CGFloat { flash != nil || timerEnd != nil ? 62 : 40 }
     static let open = CGSize(width: 540, height: 172)
+    /// Room around the open island for the overshoot and the shadow. Clicks there go to what is below.
+    static let margin = CGSize(width: 30, height: 34)
     var size: CGSize { expanded ? Self.open : CGSize(width: notch.width + (active ? wing * 2 : 0), height: notch.height) }
 }
 
@@ -75,7 +77,8 @@ final class IslandController {
         if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea {
             model.hasNotch = true; model.notch = CGSize(width: s.frame.width - l.width - r.width, height: s.safeAreaInsets.top)
         } else { model.hasNotch = false; model.notch = CGSize(width: 90, height: max(24, NSStatusBar.system.thickness)) }
-        let z = model.size
+        var z = model.size
+        if model.expanded { z.width += IslandModel.margin.width * 2; z.height += IslandModel.margin.height }
         p.setFrame(CGRect(x: s.frame.midX - z.width / 2, y: s.frame.maxY - z.height, width: z.width, height: z.height), display: true)
         // Without a notch there is nothing to extend, so stay out of the menu bar until needed.
         if model.hasNotch || model.active || model.expanded { p.orderFrontRegardless() } else { p.orderOut(nil) }
@@ -98,12 +101,20 @@ final class IslandController {
             if !model.tabs.contains(model.tab) { model.tab = model.tabs[0] }
             // Grow the window first, animate inside it, and shrink it only when the animation is over.
             let saved = model.expanded; model.expanded = true; place(); model.expanded = saved
-            withAnimation(.spring(duration: 0.32, bounce: 0.18)) { model.expanded = true }
+            withAnimation(.spring(duration: 0.4, bounce: 0.2)) { model.expanded = true }
         } else {
-            withAnimation(.smooth(duration: 0.22)) { model.expanded = false; model.dropping = false } completion: {
-                MainActor.assumeIsolated { if !IslandModel.shared.expanded { IslandController.shared.place() } }
-            }
+            withAnimation(.smooth(duration: 0.28)) { model.expanded = false; model.dropping = false }
+            // Width and height have their own timing, so wait for the longer one.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { MainActor.assumeIsolated { if !IslandModel.shared.expanded { IslandController.shared.place() } } }
         }
+    }
+    /// Plays the animation from the settings.
+    func preview() {
+        guard panel != nil else { return }
+        let replay = model.expanded
+        if replay { set(false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (replay ? 0.5 : 0)) { MainActor.assumeIsolated { IslandController.shared.set(true) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) { MainActor.assumeIsolated { IslandController.shared.set(false) } }
     }
     func flash(_ f: IslandModel.Flash) {
         guard panel != nil else { return }
@@ -153,23 +164,82 @@ final class IslandContainer: NSView {
     }
 }
 
+/// Hangs from the top edge: round below, and curving outward where it meets the screen edge.
+private struct IslandShape: Shape {
+    var flare: CGFloat, radius: CGFloat, closed = true
+    var animatableData: AnimatablePair<CGFloat, CGFloat> { get { .init(flare, radius) } set { flare = newValue.first; radius = newValue.second } }
+    func path(in r: CGRect) -> Path {
+        // A spring may swing below zero or past the size of the shape.
+        let f = max(0, flare), c = max(0, min(radius, r.height - f, r.width / 2))
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX - f, y: r.minY))
+        p.addQuadCurve(to: CGPoint(x: r.minX, y: r.minY + f), control: CGPoint(x: r.minX, y: r.minY))
+        p.addLine(to: CGPoint(x: r.minX, y: r.maxY - c))
+        p.addCurve(to: CGPoint(x: r.minX + c, y: r.maxY), control1: CGPoint(x: r.minX, y: r.maxY - c * 0.4), control2: CGPoint(x: r.minX + c * 0.4, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.maxX - c, y: r.maxY))
+        p.addCurve(to: CGPoint(x: r.maxX, y: r.maxY - c), control1: CGPoint(x: r.maxX - c * 0.4, y: r.maxY), control2: CGPoint(x: r.maxX, y: r.maxY - c * 0.4))
+        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + f))
+        p.addQuadCurve(to: CGPoint(x: r.maxX + f, y: r.minY), control: CGPoint(x: r.maxX, y: r.minY))
+        if closed { p.closeSubpath() }
+        return p
+    }
+}
+/// Parts come into focus one after the other while the island is still growing.
+private struct Reveal: ViewModifier {
+    let order: Double
+    @State private var on = false
+    @Environment(\.accessibilityReduceMotion) private var calm
+    func body(content: Content) -> some View {
+        content.opacity(on ? 1 : 0).blur(radius: on || calm ? 0 : 9).offset(y: on || calm ? 0 : -14).scaleEffect(on || calm ? 1 : 0.9, anchor: .top)
+            .onAppear { withAnimation(.spring(duration: 0.45, bounce: 0.22).delay(0.05 + order * 0.055)) { on = true } }
+    }
+}
+private extension View { func reveal(_ order: Double) -> some View { modifier(Reveal(order: order)) } }
+
 struct IslandView: View {
     @State private var m = IslandModel.shared
+    @Namespace private var space
+    @State private var settled = false
+    @Environment(\.accessibilityReduceMotion) private var calm
     var body: some View {
-        let r: CGFloat = m.expanded ? 26 : 11
+        let open = m.expanded, z = m.size, shape = IslandShape(flare: open ? 10 : 0, radius: open ? 30 : 11)
+        // It drops first and spreads a moment later, like a liquid. Closing does not bounce.
+        let tall: Animation = calm ? .smooth(duration: 0.2) : open ? .spring(duration: 0.42, bounce: 0.34) : .smooth(duration: 0.28)
+        let wide: Animation = calm ? .smooth(duration: 0.2) : open ? .spring(duration: 0.5, bounce: 0.3) : .smooth(duration: 0.34)
         ZStack(alignment: .top) {
-            let shape = UnevenRoundedRectangle(bottomLeadingRadius: r, bottomTrailingRadius: r, style: .continuous)
-            if m.expanded, m.options.glass { shape.fill(.black.opacity(0.35)).glassEffect(.regular, in: shape) } else { shape.fill(.black) }
-            if m.expanded { IslandOpen().transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .top))) }
-            else if m.active { IslandWings().transition(.opacity) }
+            // Glass cannot follow a growing shape cleanly, so it comes in when the shape has settled.
+            if settled, open, m.options.glass { Color.clear.glassEffect(.regular, in: shape).transition(.opacity) }
+            shape.fill(.black.opacity(settled && open && m.options.glass ? 0.35 : 1)).shadow(color: .black.opacity(open ? 0.35 : 0), radius: 10, y: 5)
+            if open { IslandOpen(space: space).transition(.asymmetric(insertion: .identity, removal: .opacity.combined(with: .scale(scale: 0.8, anchor: .top)))) }
+            else if m.active { IslandWings(space: space).transition(.opacity) }
         }
-        .frame(width: m.size.width, height: m.size.height)
+        .animation(tall) { $0.frame(height: z.height, alignment: .top) }
+        .animation(wide) { $0.frame(width: z.width) }
+        .task(id: open) {
+            guard open, m.options.glass else { settled = false; return }
+            try? await Task.sleep(for: .seconds(0.55)); if !Task.isCancelled { withAnimation(.smooth(duration: 0.3)) { settled = true } }
+        }
+        .overlay { if !calm { EdgeLight(shape: shape, open: open) } }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white).environment(\.colorScheme, .dark)
     }
 }
+/// A light that runs from the middle up both sides once when the island opens, then costs nothing.
+private struct EdgeLight: View {
+    let shape: IslandShape, open: Bool
+    var body: some View {
+        KeyframeAnimator(initialValue: 0.0, trigger: open) { t in
+            let t = min(1, max(0, t)), edge = IslandShape(flare: shape.flare, radius: shape.radius, closed: false)
+            edge.trim(from: 0.5 - t / 2, to: 0.5 + t / 2)
+                .stroke(LinearGradient(colors: [.cyan, .blue, .purple, .pink], startPoint: .leading, endPoint: .trailing), style: .init(lineWidth: 2.5, lineCap: .round)).blur(radius: 1.5)
+                .opacity(open ? sin(t * .pi) : 0)
+        } keyframes: { _ in LinearKeyframe(1.0, duration: 0.8); MoveKeyframe(0) }
+        .allowsHitTesting(false)
+    }
+}
 
 private struct IslandWings: View {
+    let space: Namespace.ID
     @State private var m = IslandModel.shared
     @State private var music = NowPlaying.shared
     var body: some View {
@@ -181,7 +251,7 @@ private struct IslandWings: View {
     @ViewBuilder private var left: some View {
         if let f = m.flash { Image(systemName: f.icon).foregroundStyle(f.good ? .green : .white) }
         else if m.timerEnd != nil { Image(systemName: "timer").foregroundStyle(.orange) }
-        else if music.playing { Cover(size: 20) }
+        else if music.playing { Cover(size: 20, space: space) }
         else { Image(systemName: "cup.and.saucer.fill").foregroundStyle(.orange) }
     }
     @ViewBuilder private var right: some View {
@@ -193,14 +263,15 @@ private struct IslandWings: View {
 }
 
 private struct Cover: View {
-    let size: CGFloat
+    let size: CGFloat, space: Namespace.ID
     @State private var music = NowPlaying.shared
     var body: some View {
         Group {
             if let a = music.artwork { Image(nsImage: a).resizable() }
-            else { Image(systemName: "music.note").font(.system(size: size * 0.45)).frame(width: size, height: size).background(.white.opacity(0.14)) }
+            else { Image(systemName: "music.note").font(.system(size: size * 0.45)).frame(maxWidth: .infinity, maxHeight: .infinity).background(.white.opacity(0.14)) }
         }
-        .frame(width: size, height: size).clipShape(.rect(cornerRadius: size * 0.22))
+        // The cover next to the notch flies to its place in the open island.
+        .clipShape(.rect(cornerRadius: size * 0.22)).matchedGeometryEffect(id: "cover", in: space).frame(width: size, height: size)
     }
 }
 
@@ -224,6 +295,7 @@ private struct Bars: NSViewRepresentable {
 }
 
 private struct IslandOpen: View {
+    let space: Namespace.ID
     @State private var m = IslandModel.shared
     var body: some View {
         VStack(spacing: 0) {
@@ -239,10 +311,10 @@ private struct IslandOpen: View {
                 Button { AppDelegate.shared.openWindow(.island) } label: { Image(systemName: "gearshape").frame(width: 28, height: 22).contentShape(.rect) }
                     .buttonStyle(.plain).foregroundStyle(.white.opacity(0.55)).help("Settings").accessibilityLabel("Dynamic Island settings")
             }
-            .frame(height: max(m.notch.height, 28)).padding(.horizontal, 14)
+            .frame(height: max(m.notch.height, 28)).padding(.horizontal, 14).reveal(0)
             Group {
                 switch m.tab {
-                case .music: MusicTab(); case .timer: TimerTab(); case .shelf: ShelfTab(); case .clipboard: ClipTab(); case .stats: StatsTab()
+                case .music: MusicTab(space: space); case .timer: TimerTab().reveal(1); case .shelf: ShelfTab().reveal(1); case .clipboard: ClipTab().reveal(1); case .stats: StatsTab().reveal(1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20).padding(.bottom, 12)
@@ -257,24 +329,25 @@ private struct Hint: View {
 }
 
 private struct MusicTab: View {
+    let space: Namespace.ID
     @State private var music = NowPlaying.shared
     @State private var m = IslandModel.shared
     var body: some View {
-        if !music.active { Hint(icon: "music.note", text: music.failed ? "macOS did not allow reading what is playing" : m.options.music ? "Play something in any app" : "Music is off in the settings") } else {
+        if !music.active { Hint(icon: "music.note", text: music.failed ? "macOS did not allow reading what is playing" : m.options.music ? "Play something in any app" : "Music is off in the settings").reveal(1) } else {
             HStack(spacing: 16) {
-                Cover(size: 72)
+                Cover(size: 72, space: space)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(music.title).font(.headline).lineLimit(1)
                     Text(music.artist).font(.callout).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                     if music.duration > 0 {
                         Group { if let s = music.started { ProgressView(timerInterval: s...s.addingTimeInterval(music.duration), countsDown: false) { EmptyView() } currentValueLabel: { EmptyView() } } else { ProgressView(value: min(1, music.elapsed / music.duration)) } }.tint(.white).frame(maxWidth: 220).padding(.top, 4)
                     }
-                }.onTapGesture { if !music.app.isEmpty { NSWorkspace.shared.open(URL(filePath: music.app)) } }
+                }.reveal(1).onTapGesture { if !music.app.isEmpty { NSWorkspace.shared.open(URL(filePath: music.app)) } }
                 Spacer(minLength: 8)
                 HStack(spacing: 6) {
-                    control("backward.fill", "Previous", .previous, 15)
-                    control(music.playing ? "pause.fill" : "play.fill", music.playing ? "Pause" : "Play", .toggle, 24)
-                    control("forward.fill", "Next", .next, 15)
+                    control("backward.fill", "Previous", .previous, 15).reveal(2)
+                    control(music.playing ? "pause.fill" : "play.fill", music.playing ? "Pause" : "Play", .toggle, 24).reveal(3)
+                    control("forward.fill", "Next", .next, 15).reveal(4)
                 }
             }
         }
