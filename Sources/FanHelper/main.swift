@@ -25,6 +25,7 @@ final class Fans {
     private var mode = FanMode.automatic
     private var timer: DispatchSourceTimer?
     private var smooth: Double?
+    private var gate = CoolGate()
 
     init() {
         let count = key("FNum").flatMap(read).map(Int.init) ?? 0
@@ -45,10 +46,10 @@ final class Fans {
 
     func set(_ new: FanMode) -> String? {
         guard !fans.isEmpty else { return "This Mac has no controllable fan." }
+        if case .cool = new, case .cool = mode {} else { release(); gate = CoolGate() }
         mode = new
         if new == .automatic { restore(); return nil }
         guard !sensors.isEmpty else { mode = .automatic; return "No temperature sensor could be read." }
-        FileManager.default.createFile(atPath: marker, contents: nil)
         guard tick() else { restore(); return "macOS did not release the fan. It stays on automatic." }
         if timer == nil {
             let t = DispatchSource.makeTimerSource(queue: queue)
@@ -64,6 +65,11 @@ final class Fans {
         guard !t.isEmpty else { return false }
         let avg = t.reduce(0, +) / Double(t.count)
         smooth = smooth.map { $0 * 0.7 + avg * 0.3 } ?? avg
+        if case .cool(let above, _) = mode {
+            let was = gate.on
+            guard gate.update(average: avg, smooth: smooth!, hottest: t.max()!, above: above, now: ProcessInfo.processInfo.systemUptime) else { if was { release() }; return true }
+        }
+        if !FileManager.default.fileExists(atPath: marker) { FileManager.default.createFile(atPath: marker, contents: nil) }
         for f in fans {
             guard let rpm = FanPolicy.targetRPM(mode: mode, average: smooth!, hottest: t.max()!, min: f.min, max: f.max),
                   takeOver(f), write(f.target, rpm) else { return false }
@@ -86,6 +92,10 @@ final class Fans {
     func restore() {
         mode = .automatic; smooth = nil
         timer?.cancel(); timer = nil
+        release()
+    }
+    /// Gives the fans back to macOS. The mode stays, so "cool" can take them again later.
+    private func release() {
         // No marker means we never took the fans, and another tool may hold them.
         guard FileManager.default.fileExists(atPath: marker) else { return }
         var ok = true

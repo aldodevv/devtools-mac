@@ -20,7 +20,7 @@ Diperiksa dari bundle di `/Applications` (Info.plist, entitlement, framework, na
 | Remap tombol | Super key di aplikasi | `hidutil`, dikerjakan macOS |
 | Musik | Helper Perl + MediaRemote | Cara yang sama dengan library sendiri (satu file kecil); hanya jalan kalau island menyala |
 | Jendela | - | Dibangun saat dibuka, dibuang saat ditutup |
-| Pengelompokan | 8 grup, ±65 baris | 21 halaman dalam 7 grup; bagian yang tidak dipasang hilang dari sidebar |
+| Pengelompokan | 8 grup, ±65 baris | 26 halaman dalam 9 grup; bagian yang tidak dipasang hilang dari sidebar |
 
 ## Status fitur
 
@@ -28,6 +28,8 @@ Diperiksa dari bundle di `/Applications` (Info.plist, entitlement, framework, na
 
 **Ditambah di 0.2:** pasang/lepas fitur, peringatan app boros baterai (hitung mundur, lalu dijeda sampai dicas), volume dan output per app, Bluetooth otomatis, window switcher, editor config dengan pemeriksaan dan muat ulang shell, brankas password (Secure Enclave), pengaturan OCR, daftar shortcut dengan deteksi bentrok, pengaturan island, tema dan Liquid Glass.
 
-**Belum ada:** preview di Dock, screenshot dan perekam layar, brightness monitor eksternal, smooth scrolling, kalender/notifikasi/lirik di island, pemantau AI agent, update app di luar Homebrew, radial menu, kompresi media, pilihan bahasa, aturan switcher per app.
+**Ditambah setelah 0.2:** Dev Cleanup (build, paket, cache, simulator, versi SDK), kipas Auto cool di atas suhu pilihan, peringatan panas yang menyebut app penyebabnya, server lokal (buka, restart, hentikan), pin dan perapih teks di clipboard, mode di menu bar, screenshot dan perekam layar, jadwal + build + lirik di island.
 
-**Batasan:** AutoFill password bawaan macOS butuh provisioning profile Apple, jadi pengisian dilakukan dengan mengetik lewat shortcut. Melepas fitur menghentikan kerjanya dan menghapus datanya, tetapi kodenya tetap di dalam app (seluruh app 3 MB).
+**Belum ada:** preview di Dock, brightness monitor eksternal, smooth scrolling, notifikasi di island, pemantau AI agent, update app di luar Homebrew, radial menu, kompresi media, pilihan bahasa, aturan switcher per app.
+
+**Batasan:** AutoFill password bawaan macOS butuh provisioning profile Apple, jadi pengisian dilakukan dengan mengetik lewat shortcut. Melepas fitur menghentikan kerjanya dan menghapus datanya, tetapi kodenya tetap di dalam app (seluruh app 4,5 MB).

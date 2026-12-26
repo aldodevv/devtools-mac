@@ -3,16 +3,18 @@ import SwiftUI
 
 /// One place for "what takes up space" and "remove it": apps with their data, folders and caches.
 struct StoragePage: View {
+    @Binding var page: Page
+    var apps = false
     @State private var s = StorageStore.shared
     @State private var search = ""
     @State private var confirm: Removal?
     var body: some View {
-        let rows = s.rows(search: search), biggest = rows.first?.bytes ?? 1
+        let rows = s.rows(search: search, apps: apps), biggest = rows.first?.bytes ?? 1
         VStack(alignment: .leading, spacing: 12) {
-            summary
+            if apps { appSummary } else { summary }
             HStack(spacing: 8) {
                 Text(title).font(.headline)
-                if s.filter == .safe { Button("Select all") { s.pickAllSafe() }.controlSize(.small) }
+                if !apps, s.filter == .safe { Button("Select all") { s.pickAllSafe() }.controlSize(.small) }
                 Spacer()
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 180)
             }
@@ -27,9 +29,22 @@ struct StoragePage: View {
         .padding(20)
         .task { s.refreshVolume(); if !s.scanned, !s.scanning { await s.scan() } }
         .sheet(item: $confirm) { TrashSheet(mode: $0) }
+        // Ticks belong to the page where they are visible.
+        .onDisappear { s.picked = [] }
     }
-    private var title: String { switch s.filter { case .all: "Largest first"; case .safe: "Safe to clean"; case .kind(let k): k.rawValue } }
+    private var title: String { if apps { return "Largest first" }; return switch s.filter { case .all: "Largest first"; case .safe: "Safe to clean"; case .kind(let k): k.rawValue } }
 
+    private var appSummary: some View {
+        let l = s.rows(search: "", apps: true)
+        return Card {
+            HStack(alignment: .firstTextBaseline) {
+                Text(Fmt.bytes(l.reduce(0) { $0 + $1.bytes })).font(.title2.weight(.semibold)).monospacedDigit()
+                Text("in \(l.count) apps, with the data that belongs to them").foregroundStyle(.secondary); Spacer()
+                if s.scanning { ProgressView().controlSize(.small); Button("Stop") { s.stop() } } else { Button("Scan again") { Task { await s.scan() } } }
+            }
+            Notice(text: "Tick an app to remove it with its data. Open it to choose what stays.")
+        }
+    }
     private var summary: some View {
         Card {
             HStack(alignment: .firstTextBaseline) {
@@ -63,7 +78,7 @@ struct StoragePage: View {
         }
     }
     private func dimmed(_ k: StorageKind) -> Bool { if case .kind(let f) = s.filter { f != k } else { false } }
-    private func choose(_ k: StorageKind) { s.filter = s.filter == .kind(k) ? .all : .kind(k) }
+    private func choose(_ k: StorageKind) { if k == .apps { page = .apps; return }; s.filter = s.filter == .kind(k) ? .all : .kind(k) }
     private func chip<I: View>(_ name: String, _ bytes: UInt64, on: Bool, @ViewBuilder icon: () -> I, action: @escaping () -> Void) -> some View {
         let i = icon()
         return Button(action: action) {
@@ -97,7 +112,7 @@ struct StoragePage: View {
             else if s.denied > 0 {
                 Notice(text: "\(s.denied) protected folders were not read.", icon: "lock")
                 Button("Full Disk Access…") { Access.openSettings("Privacy_AllFiles") }.controlSize(.small)
-            } else { Notice(text: "Tick an app to remove it with its data. Open a folder to see what is inside.") }
+            } else { Notice(text: apps ? "Nothing is removed before you confirm." : "Open a folder to see what is inside.") }
             if s.picked.isEmpty { Spacer(minLength: 0) }
         }.frame(minHeight: 24)
     }

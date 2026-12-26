@@ -2,14 +2,15 @@ import SwiftUI
 
 /// A page is also a part that can be installed or removed on its own.
 enum Page: String, CaseIterable, Identifiable {
-    case overview, fans, battery, processes, sound, bluetooth, island, layout, switcher, keyboard, mouse, shortcuts, clipboard, ocr, tools, storage, homebrew, config, passwords, features, settings
+    case overview, fans, battery, processes, sound, bluetooth, island, layout, switcher, keyboard, mouse, shortcuts, clipboard, ocr, tools, storage, homebrew, config, passwords, features, settings, apps, devclean, ports, modes, capture
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .overview: "Overview"; case .fans: "Fans & Temperature"; case .battery: "Battery"; case .processes: "Processes & Ports"; case .sound: "Sound"; case .bluetooth: "Bluetooth"
+        case .overview: "Overview"; case .fans: "Fans & Temperature"; case .battery: "Battery"; case .processes: "Processes"; case .sound: "Sound"; case .bluetooth: "Bluetooth"
         case .island: "Dynamic Island"; case .layout: "Window Layout"; case .switcher: "Window Switcher"; case .keyboard: "Keyboard"; case .mouse: "Mouse"; case .shortcuts: "Shortcuts"
-        case .clipboard: "Clipboard"; case .ocr: "Text from Images"; case .tools: "Quick Tools"; case .storage: "Storage & Apps"; case .homebrew: "Homebrew"; case .config: "Config Files"; case .passwords: "Passwords"
+        case .clipboard: "Clipboard"; case .ocr: "Text from Images"; case .tools: "Quick Tools"; case .storage: "Storage"; case .homebrew: "Homebrew"; case .config: "Config Files"; case .passwords: "Passwords"
         case .features: "Features"; case .settings: "General"
+        case .apps: "Apps"; case .devclean: "Dev Cleanup"; case .ports: "Local Ports"; case .modes: "Modes"; case .capture: "Screenshot & Recording"
         }
     }
     var icon: String {
@@ -18,40 +19,46 @@ enum Page: String, CaseIterable, Identifiable {
         case .island: "rectangle.topthird.inset.filled"; case .layout: "rectangle.split.2x1"; case .switcher: "macwindow.on.rectangle"; case .keyboard: "keyboard"; case .mouse: "computermouse"; case .shortcuts: "command"
         case .clipboard: "doc.on.clipboard"; case .ocr: "text.viewfinder"; case .tools: "wrench.and.screwdriver"; case .storage: "internaldrive"; case .homebrew: "shippingbox"; case .config: "doc.text"; case .passwords: "key"
         case .features: "square.stack.3d.up"; case .settings: "gearshape"
+        case .apps: "square.grid.2x2"; case .devclean: "hammer"; case .ports: "network"; case .modes: "slider.horizontal.3"; case .capture: "camera.viewfinder"
         }
     }
     var optional: Bool { ![.overview, .shortcuts, .features, .settings].contains(self) }
     var summary: String {
         switch self {
-        case .fans: "Temperatures, and fan speed by hand or by curve"; case .battery: "Use by app, and a warning for apps that drain it"; case .processes: "What runs, and which program uses a port"
+        case .fans: "Cools by itself above a temperature you set, and warns about heat"; case .battery: "Use by app, and a warning for apps that drain it"; case .processes: "What runs, and what it uses"
         case .sound: "Volume and output for every app"; case .bluetooth: "Off when locked, asleep or low on battery"; case .island: "Music, timer, file shelf and stats in the notch"; case .layout: "Move windows from the keyboard"
         case .switcher: "Switch windows with previews"; case .keyboard: "Key repeat, remaps, snippets"; case .mouse: "Wheel direction and side buttons"; case .clipboard: "The last 10 things you copied"; case .ocr: "Copy text out of the screen or an image"
-        case .tools: "Keep awake, dark mode, color picker and more"; case .storage: "What takes up space, and removing apps with their data"; case .homebrew: "Update packages"; case .config: "Edit .zshrc, .netrc, agent rules and more"; case .passwords: "Logins behind Touch ID"
+        case .tools: "Keep awake, dark mode, color picker and more"; case .storage: "What takes up space"; case .homebrew: "Update packages"; case .config: "Edit .zshrc, .netrc, agent rules and more"; case .passwords: "Logins behind Touch ID"
+        case .apps: "Remove apps together with their data"; case .devclean: "Builds, packages, caches and simulators"; case .ports: "Local servers: open, restart or stop them"; case .modes: "Change sound, fan, display and more at once"; case .capture: "Pictures and videos of the screen"
         default: ""
         }
     }
     /// What it does while no window is open.
     var cost: String {
         switch self {
+        case .fans: "Checks the temperature twice a minute"; case .capture: "Waits for its shortcut"
         case .battery: "Checks once a minute"; case .clipboard: "Checks once a second"; case .island: "Waits for music events"; case .bluetooth: "Waits for lock and sleep"; case .sound: "Only while an app has its own volume"
         case .layout, .ocr: "Waits for its shortcut"; case .switcher, .mouse, .keyboard: "Only for keys or buttons it needs"
         default: "Nothing in the background"
         }
     }
     static let groups: [(String, [Page])] = [
-        ("System", [.fans, .battery, .processes]), ("Sound & Devices", [.sound, .bluetooth]), ("Windows & Island", [.island, .layout, .switcher]), ("Keyboard & Mouse", [.keyboard, .mouse, .shortcuts]),
-        ("Clipboard & Tools", [.clipboard, .ocr, .tools]), ("Apps & Files", [.storage, .homebrew, .config, .passwords]), ("DevTools", [.features, .settings]),
+        ("System", [.modes, .fans, .battery, .processes]), ("Storage", [.storage, .apps, .devclean]), ("Developer", [.ports, .homebrew, .config]), ("Sound & Devices", [.sound, .bluetooth]), ("Windows & Island", [.island, .layout, .switcher]), ("Keyboard & Mouse", [.keyboard, .mouse, .shortcuts]),
+        ("Capture & Tools", [.capture, .clipboard, .ocr, .passwords, .tools]), ("DevTools", [.features, .settings]),
     ]
     /// Undoes what the part changed and removes what it stored. Saved passwords and config backups stay.
     @MainActor func cleanUp() {
         switch self {
         case .fans: Task { await FanController.shared.disable() }
         case .battery: EnergyTracker.shared.erase()
-        case .clipboard: ClipboardStore.shared.clear()
+        case .clipboard: ClipboardStore.shared.erase()
         case .sound: Sound.shared.reset()
         case .keyboard: KeyboardSettings.shared.clearRemaps()
         case .passwords: Passwords.shared.lock()
         case .tools: Tools.shared.stopAwake()
+        case .modes: Modes.shared.turnOff(); Modes.shared.updateMenu()
+        case .capture: Capture.shared.stop()
+        case .island: Task { Builds.shared.check(); if Builds.shared.installed { await Builds.shared.set(false) } }
         default: break
         }
     }
@@ -75,7 +82,7 @@ struct MainView: View {
                 switch features.has(page) ? page : .features {
                 case .overview: OverviewPage(page: $page); case .fans: FansPage(); case .battery: BatteryPage(); case .processes: ProcessesPage(); case .sound: SoundPage(); case .bluetooth: BluetoothPage()
                 case .island: IslandPage(); case .layout: LayoutPage(); case .switcher: SwitcherPage(); case .keyboard: KeyboardPage(); case .mouse: MousePage(); case .shortcuts: ShortcutsPage()
-                case .clipboard: ClipboardPage(); case .ocr: OCRPage(); case .tools: ToolsPage(); case .storage: StoragePage(); case .homebrew: BrewView(); case .config: ConfigPage(); case .passwords: PasswordsPage()
+                case .clipboard: ClipboardPage(); case .ocr: OCRPage(); case .tools: ToolsPage(); case .storage: StoragePage(page: $page); case .apps: StoragePage(page: $page, apps: true).id(Page.apps); case .devclean: DevCleanupPage(); case .ports: PortsPage(); case .modes: ModesPage(); case .capture: CapturePage(); case .homebrew: BrewView(); case .config: ConfigPage(); case .passwords: PasswordsPage()
                 case .features: FeaturesPage(page: $page); case .settings: SettingsPage()
                 }
             }.navigationTitle(features.has(page) ? page.title : Page.features.title).scrollEdgeEffectStyle(.soft, for: .top)
@@ -95,6 +102,8 @@ struct QuickPanel: View {
     @State private var clips = ClipboardStore.shared
     @State private var features = Features.shared
     @State private var bat = BatteryGuard.shared
+    @State private var modes = Modes.shared
+    @State private var ports = LocalPorts.shared
     let open: (Page) -> Void
     var body: some View {
         VStack(spacing: 12) {
@@ -106,13 +115,24 @@ struct QuickPanel: View {
                 HStack { Image(nsImage: Icons.of(h.app)).resizable().frame(width: 20, height: 20); Text("\(EnergyTracker.name(h.app)) \(h.quit ? "closed" : "paused")").lineLimit(1); Spacer(); Button(h.quit ? "Allow" : "Resume") { bat.resume(h.app) }.controlSize(.small) }
                     .padding(10).background(.quinary, in: .rect(cornerRadius: 11))
             }
+            if features.has(.modes) {
+                HStack(spacing: 6) {
+                    ForEach(modes.list.prefix(5)) { m in
+                        let on = modes.active == m.id
+                        Button { modes.toggle(m) } label: { VStack(spacing: 4) { Image(systemName: m.icon).font(.system(size: 14)).frame(height: 17); Text(m.name).font(.caption2).lineLimit(1).minimumScaleFactor(0.8) }.frame(maxWidth: .infinity).frame(height: 44).padding(.horizontal, 2).foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary)).background(on ? AnyShapeStyle(Color(light: 0x1B64BE, dark: 0x1B64BE)) : AnyShapeStyle(.quinary), in: .rect(cornerRadius: 11)).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+            }
+            if features.has(.ports), !ports.mine.isEmpty {
+                VStack(spacing: 2) { ForEach(ports.mine.prefix(4)) { ServerRow(server: $0, compact: true) }; if ports.mine.count > 4 { Button("\(ports.mine.count - 4) more…") { open(.ports) }.buttonStyle(.borderless).font(.callout) } }.padding(.horizontal, 10).padding(.vertical, 5).background(.quinary, in: .rect(cornerRadius: 11))
+            }
             if features.has(.fans), let f = s.fans.first {
                 HStack(spacing: 10) {
                     Image(systemName: "fan").foregroundStyle(.secondary); Text(f.rpm < 1 ? "Off" : "\(Int(f.rpm)) rpm").monospacedDigit(); Spacer()
                     if fan.helper == .ready { Picker("Fan", selection: $fan.choice) { ForEach(FanController.Choice.allCases) { Text($0.rawValue).tag($0) } }.labelsHidden().fixedSize() } else { Button("Control…") { open(.fans) }.controlSize(.small) }
                 }.padding(10).background(.quinary, in: .rect(cornerRadius: 11))
             }
-            if features.has(.tools) || features.has(.ocr) { ToolGrid(minimum: 140) }
+            if features.has(.tools) || features.has(.ocr) || features.has(.capture) { ToolGrid(minimum: 140) }
             if !clips.history.items.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(clips.history.items.prefix(3)) { c in
@@ -121,7 +141,7 @@ struct QuickPanel: View {
                 }.background(.quinary, in: .rect(cornerRadius: 11))
             }
             HStack { Button("Open DevTools") { open(.overview) }; Spacer(); Button("Settings", systemImage: "gearshape") { open(.settings) }.labelStyle(.iconOnly); Button("Quit", systemImage: "power") { NSApp.terminate(nil) }.labelStyle(.iconOnly) }.buttonStyle(.borderless)
-        }.padding(14).frame(width: 330).onAppear { s.begin(); fan.refresh() }.onDisappear { s.end() }
+        }.padding(14).frame(width: 330).onAppear { s.begin(); fan.refresh() }.onDisappear { s.end() }.task { if features.has(.ports) { await ports.load() } }
     }
     private func ring(_ t: String, _ v: Double, _ text: String, _ p: Page) -> some View {
         Button { open(p) } label: { VStack(spacing: 5) { Ring(value: v, text: text).frame(width: 56, height: 56); Text(t).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity).contentShape(.rect) }.buttonStyle(.plain)

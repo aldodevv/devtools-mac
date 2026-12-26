@@ -1,7 +1,7 @@
 import Foundation
 
-public struct Clip: Identifiable, Equatable, Sendable {
-    public enum Content: Equatable, Sendable {
+public struct Clip: Identifiable, Equatable, Codable, Sendable {
+    public enum Content: Equatable, Codable, Sendable {
         case text(String)
         case files([URL])
         case image(file: URL, hash: Int, label: String)
@@ -10,8 +10,11 @@ public struct Clip: Identifiable, Equatable, Sendable {
     public var content: Content
     public var date: Date
     public var source: String?
-    public init(_ content: Content, date: Date = .now, source: String? = nil) {
-        id = UUID(); self.content = content; self.date = date; self.source = source
+    public var pinned = false
+    /// Copied from a password manager.
+    public var secret = false
+    public init(_ content: Content, date: Date = .now, source: String? = nil, secret: Bool = false) {
+        id = UUID(); self.secret = secret; self.content = content; self.date = date; self.source = source
     }
     func sameContent(as other: Clip) -> Bool {
         switch (content, other.content) {
@@ -23,24 +26,98 @@ public struct Clip: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Newest first, no duplicates, never more than `limit`.
+/// Newest first, no duplicates. Pinned clips stay until they are unpinned and do not count towards `limit`.
 public struct ClipHistory: Sendable {
     public let limit: Int
     public private(set) var items: [Clip] = []
-    public init(limit: Int = 10) { self.limit = limit }
+    public init(limit: Int = 10, pinned: [Clip] = []) { self.limit = limit; items = pinned }
+    public var recent: [Clip] { items.filter { !$0.pinned } }
+    public var pinned: [Clip] { items.filter(\.pinned) }
 
     /// Returns the clips that fell out so their files can be removed.
     public mutating func add(_ clip: Clip) -> [Clip] {
-        var dropped = items.filter { $0.sameContent(as: clip) }
+        var new = clip
+        let same = items.filter { $0.sameContent(as: clip) }
+        new.pinned = clip.pinned || same.contains(where: \.pinned)
         items.removeAll { $0.sameContent(as: clip) }
-        items.insert(clip, at: 0)
-        if items.count > limit { dropped += items[limit...]; items.removeLast(items.count - limit) }
-        return dropped
+        items.insert(new, at: 0)
+        return same + trim()
     }
+    private mutating func trim() -> [Clip] {
+        let extra = Set(recent.dropFirst(limit).map(\.id)); defer { items.removeAll { extra.contains($0.id) } }
+        return items.filter { extra.contains($0.id) }
+    }
+    /// Unpinning can push the oldest clip out.
+    public mutating func pin(_ id: UUID, _ on: Bool) -> [Clip] {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return [] }
+        items[i].pinned = on
+        return trim()
+    }
+    public mutating func replace(_ id: UUID, _ content: Clip.Content) { if let i = items.firstIndex(where: { $0.id == id }) { items[i].content = content } }
     public mutating func remove(_ id: UUID) -> Clip? {
         items.firstIndex { $0.id == id }.map { items.remove(at: $0) }
     }
-    public mutating func clear() -> [Clip] { defer { items = [] }; return items }
+    /// Pinned clips stay.
+    public mutating func clear() -> [Clip] { defer { items.removeAll { !$0.pinned } }; return recent }
+}
+
+/// Makes copied text easier to read, or shorter. Order and numbers in JSON stay exactly as they were.
+public enum TextTidy: String, CaseIterable, Sendable {
+    case json = "Format JSON", minify = "Shorten JSON", xml = "Format XML", jwt = "Read token (JWT)", url = "Decode %20 text", base64 = "Decode Base64", trim = "Trim spaces and empty lines", oneLine = "Join into one line"
+
+    public static func options(for s: String) -> [TextTidy] { s.utf8.count > 1_000_000 ? [] : allCases.filter { o in o.apply(s).map { $0 != s } ?? false } }
+
+    public func apply(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch self {
+        case .json: return Self.json(t, pretty: true)
+        case .minify: return Self.json(t, pretty: false)
+        case .xml:
+            guard t.hasPrefix("<"), !t.uppercased().contains("<!DOCTYPE"), let d = try? XMLDocument(xmlString: t, options: [.nodePreserveCDATA]) else { return nil }
+            return d.xmlString(options: [.nodePrettyPrint])
+        case .jwt:
+            let p = t.split(separator: ".", omittingEmptySubsequences: false)
+            guard p.count == 3, let h = Self.decode64(String(p[0])), let b = Self.decode64(String(p[1])), let a = Self.json(h, pretty: true), let c = Self.json(b, pretty: true) else { return nil }
+            return a + "\n" + c
+        case .url: return t.contains("%") ? t.removingPercentEncoding : nil
+        case .base64: return t.count >= 8 && t.count % 4 == 0 && t.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+/=".contains($0)) }) ? Self.decode64(t).flatMap { x in x.unicodeScalars.allSatisfy { $0.value >= 32 || [9, 10, 13].contains($0.value) } ? x : nil } : nil
+        case .trim:
+            var out: [String] = []
+            for l in s.components(separatedBy: .newlines) { let x = String(l.reversed().drop(while: \.isWhitespace).reversed()); if !x.isEmpty || !(out.last ?? "").isEmpty { out.append(x) } }
+            while out.last == "" { out.removeLast() }
+            return out.joined(separator: "\n")
+        case .oneLine: return t.contains("\n") && Self.json(t, pretty: false) == nil ? t.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ") : nil
+        }
+    }
+    static func decode64(_ s: String) -> String? {
+        var x = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/"); while x.count % 4 != 0 { x += "=" }
+        return Data(base64Encoded: x).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    static func json(_ s: String, pretty: Bool) -> String? {
+        guard let f = s.first, f == "{" || f == "[", (try? JSONSerialization.jsonObject(with: Data(s.utf8))) != nil else { return nil }
+        var out = "", depth = 0, quoted = false, escaped = false
+        let c = Array(s.unicodeScalars)
+        func line() { if pretty { out += "\n" + String(repeating: "  ", count: depth) } }
+        for (i, x) in c.enumerated() {
+            if quoted { out.unicodeScalars.append(x); if escaped { escaped = false } else if x == "\\" { escaped = true } else if x == "\"" { quoted = false }; continue }
+            switch x {
+            case "\"": quoted = true; out += "\""
+            case "{", "[":
+                out.unicodeScalars.append(x)
+                let next = c[(i + 1)...].first { !$0.properties.isWhitespace }
+                depth += 1; if next != "}", next != "]" { line() }
+            case "}", "]":
+                depth -= 1
+                let before = c[..<i].last { !$0.properties.isWhitespace }
+                if before != "{", before != "[" { line() }
+                out.unicodeScalars.append(x)
+            case ",": out += ","; line()
+            case ":": out += pretty ? ": " : ":"
+            default: if !x.properties.isWhitespace { out.unicodeScalars.append(x) }
+            }
+        }
+        return out
+    }
 }
 
 public enum URLCleaner {

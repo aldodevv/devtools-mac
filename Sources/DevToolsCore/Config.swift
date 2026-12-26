@@ -79,11 +79,61 @@ public enum ReloadHook {
         let t = remove(text)
         return t + (t.isEmpty || t.hasSuffix("\n") ? "" : "\n") + "\n" + block(stamp: stamp) + "\n"
     }
-    public static func remove(_ text: String) -> String {
+    public static func remove(_ text: String) -> String { HookBlock.remove(text, start, end) }
+}
+
+enum HookBlock {
+    static func add(_ text: String, _ block: String) -> String { text + (text.isEmpty || text.hasSuffix("\n") ? "" : "\n") + "\n" + block + "\n" }
+    static func remove(_ text: String, _ start: String, _ end: String) -> String {
         guard let a = text.range(of: start), let b = text.range(of: end, range: a.upperBound..<text.endIndex) else { return text }
         var head = String(text[..<a.lowerBound]), tail = String(text[b.upperBound...])
         if tail.hasPrefix("\n") { tail.removeFirst() }
         if head == "\n" || head.hasSuffix("\n\n") { head.removeLast() }
         return head + tail
+    }
+}
+
+/// Lets terminals tell the island that a build started and ended. Only the first words of the command are written, never its values.
+public enum BuildHook {
+    public static let start = "# >>> DevTools builds >>>", end = "# <<< DevTools builds <<<"
+    public static func block(folder: String) -> String {
+        """
+        \(start)
+        # Shows running builds in the DevTools island.
+        zmodload zsh/datetime 2>/dev/null
+        _devtools_build_start() {
+          typeset -g _devtools_build=
+          case "$1" in
+            (flutter\\ build*|dart\\ compile*|*gradlew\\ *|gradle\\ *|npm\\ run\\ build*|npm\\ install*|npm\\ ci*|pnpm\\ *build*|pnpm\\ install*|yarn\\ build*|yarn\\ install*|bun\\ run\\ build*|xcodebuild\\ *|swift\\ build*|swift\\ test*|cargo\\ build*|cargo\\ test*|go\\ build*|go\\ test*|pod\\ install*|docker\\ build*|docker\\ compose\\ build*|make|make\\ *|*/build.sh*)
+              [[ -d "\(folder)" ]] || return 0
+              typeset -g _devtools_build="\(folder)/$$"
+              local -a _dt=(${=1%%$'\\n'*})
+              print -r -- "${_dt[1]:t} ${_dt[2]} ${_dt[3]}"$'\\n'"${PWD:t}"$'\\n'"$EPOCHREALTIME" > "$_devtools_build.run" 2>/dev/null ;;
+          esac
+          return 0
+        }
+        _devtools_build_end() {
+          local _dt_s=$?
+          [[ -n $_devtools_build ]] || return 0
+          print -r -- "$_dt_s"$'\\n'"$EPOCHREALTIME" >> "$_devtools_build.run" 2>/dev/null && mv -f "$_devtools_build.run" "$_devtools_build.done" 2>/dev/null
+          typeset -g _devtools_build=
+          return 0
+        }
+        autoload -Uz add-zsh-hook && add-zsh-hook preexec _devtools_build_start && add-zsh-hook precmd _devtools_build_end
+        \(end)
+        """
+    }
+    public static func installed(_ text: String) -> Bool { text.contains(start) && text.contains(end) }
+    public static func add(_ text: String, folder: String) -> String { HookBlock.add(remove(text), block(folder: folder)) }
+    public static func remove(_ text: String) -> String { HookBlock.remove(text, start, end) }
+}
+public struct BuildRun: Equatable, Sendable {
+    public let command: String, folder: String, started: Date, status: Int32?, ended: Date?
+    public init?(_ text: String) {
+        let l = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard l.count >= 3, let t = Double(l[2]) else { return nil }
+        // A long option can hold a value, so only plain words are shown.
+        command = l[0].split(separator: " ").filter { !$0.hasPrefix("-") && !$0.contains("=") }.joined(separator: " "); folder = l[1]; started = Date(timeIntervalSince1970: t)
+        status = l.count > 3 ? Int32(l[3]) : nil; ended = l.count > 4 ? Double(l[4]).map(Date.init(timeIntervalSince1970:)) : nil
     }
 }

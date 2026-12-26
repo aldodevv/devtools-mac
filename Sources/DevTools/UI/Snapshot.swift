@@ -25,6 +25,8 @@ enum Snapshot {
         await shoot(ClipPickerView(), nil, dir.appending(path: "picker.png"), wait: 1)
         BatteryGuard.shared.debugAlert("/Applications/Vorssaint.app"); await shoot(GuardView(), nil, dir.appending(path: "guard.png"), wait: 0.6)
         await Switcher.shared.debugFill(); await shoot(SwitcherView(width: 1200, height: 700), CGSize(width: 900, height: 290), dir.appending(path: "switcher.png"), wait: 0.6)
+        HeatGuard.shared.debugAlert(.init(temp: 88, apps: [.init(app: "/Applications/Dia.app", share: 71), .init(app: "/Applications/Vorssaint.app", share: 12)])); await shoot(HeatView(), nil, dir.appending(path: "heat.png"), wait: 0.6)
+        Agenda.shared.debugFill(); Builds.shared.debugFill()
         let m = IslandModel.shared
         m.expanded = true
         for t in IslandModel.Tab.allCases { m.tab = t; await shoot(IslandView(), IslandModel.open, dir.appending(path: "island-\(t.rawValue).png"), wait: t == .stats ? 4 : 0.6) }
@@ -61,6 +63,24 @@ enum Snapshot {
         print("odd name gone", !Trash.exists(odd.path), "status", sh.status, sh.output, "nothing else ran", !Trash.exists(d.path + "/x"), "rest", (try? f.contentsOfDirectory(atPath: d.path))?.sorted() ?? [])
         chmod(locked.path, 0o755); try? f.removeItem(at: d); exit(0)
     }
+    /// `DevTools --servertest <port>`: restarts and stops the given server, which must be a throwaway one.
+    static func serverTest(_ port: Int) async {
+        let l = LocalPorts.shared; await l.load()
+        guard let s = l.mine.first(where: { $0.port == port }) else { print("not found"); exit(1) }
+        print("found", s.project, "|", s.command, "| family", s.family.count, "| can restart", l.canRestart(s))
+        await l.restart(s); print("restart:", l.message ?? ""); let n = l.mine.first { $0.port == port }; print("new pid", n != nil && n?.pid != s.pid, n?.command ?? "")
+        if let n { await l.stop(n); print("stop:", l.message ?? "", "left", l.servers.contains { $0.port == port }) }
+        exit(0)
+    }
+    /// `DevTools --devclean`: lists what Dev Cleanup finds and cleans only a folder it makes itself.
+    static func devClean() async {
+        let d = DevCleanup.shared, t = Date(); await d.scan()
+        print("projects", d.projects.count, "clean all", Fmt.bytes(DevCleanup.total(d.cleanable)), "seconds", Int(Date.now.timeIntervalSince(t)))
+        for p in d.projects.prefix(12) { print(" ", p.name, Fmt.bytes(p.bytes), p.items.map(\.title), p.changed.map { $0.formatted(date: .numeric, time: .omitted) } ?? "") }
+        for i in d.others { print("  [\(i.group.rawValue)]", i.title, Fmt.bytes(i.bytes), i.warning ?? "") }
+        if let p = d.projects.first(where: { $0.name == "devtools-uji-clean" }) { await d.clean(p.items, forGood: true); print("own test:", d.message ?? "", "source kept", Trash.exists(p.path + "/package.json"), "gone", !Trash.exists(p.path + "/node_modules")) }
+        print("hot apps", await HeatGuard.culprits(seconds: 3).map { "\(EnergyTracker.name($0.app)) \(Int($0.share))%" }); exit(0)
+    }
     /// `DevTools --storageinfo <folder>`: what the info panel says about real items. Moves nothing.
     static func storageInfo(_ dir: URL) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -84,7 +104,7 @@ enum Snapshot {
         print("battery", h.battery)
         let p = ProcReader(); _ = p.sample(); try? await Task.sleep(for: .seconds(2)); let t0 = Date(); let e = p.sample()
         print("procs", e.rows.count, "pass", Int(Date.now.timeIntervalSince(t0) * 1000), "ms; top:", e.joules.sorted { $0.value > $1.value }.prefix(5).map { "\(EnergyTracker.name($0.key)) \(Fmt.num($0.value, 2))J" })
-        let s = ProcessStore(); await s.loadPorts(); print("ports", s.ports.count, s.ports.prefix(3).map { "\($0.port) \($0.process)" })
+        print("servers", await LocalPorts.read().map { "\($0.port) \($0.program) mine=\($0.mine) \($0.project)" })
         let u = Uninstaller.shared; await u.load(); let t1 = Date(), all = Uninstaller.searchAll(u.apps)
         print("apps", u.apps.count, "matched in", Int(Date.now.timeIntervalSince(t1) * 1000), "ms")
         for a in u.apps where ["Vorssaint", "Bruno", "Dia"].contains(a.name) { print(a.name, all[a.url.path]!.map { "\($0.1.rawValue): \($0.0.path)" }) }

@@ -4,7 +4,7 @@ import Observation
 enum Feature: String, CaseIterable, Identifiable {
     case island, clipboard, cleanLinks, energy, batteryGuard
     case invertScroll, sideButtons, debounce, quitGuard, snippets
-    case windowKeys, switcher, bluetooth
+    case windowKeys, switcher, bluetooth, heatGuard
     var id: String { rawValue }
 
     var title: String {
@@ -22,6 +22,7 @@ enum Feature: String, CaseIterable, Identifiable {
         case .windowKeys: "Window shortcuts"
         case .switcher: "Window switcher"
         case .bluetooth: "Turn Bluetooth off automatically"
+        case .heatGuard: "Warn when the Mac gets hot"
         }
     }
     /// The page it belongs to. Removing that page also stops the feature.
@@ -35,10 +36,11 @@ enum Feature: String, CaseIterable, Identifiable {
         case .windowKeys: .layout
         case .switcher: .switcher
         case .bluetooth: .bluetooth
+        case .heatGuard: .fans
         }
     }
     /// Features that change what the mouse and keyboard do stay off until asked for.
-    var defaultOn: Bool { [.island, .clipboard, .energy, .batteryGuard, .switcher].contains(self) }
+    var defaultOn: Bool { [.island, .clipboard, .energy, .batteryGuard, .switcher, .heatGuard].contains(self) }
     var needsAccessibility: Bool {
         [.invertScroll, .sideButtons, .debounce, .quitGuard, .snippets, .windowKeys, .switcher].contains(self)
     }
@@ -51,7 +53,7 @@ final class Features {
     private(set) var installed: Set<Page>
     private var on: Set<Feature> = []
     @ObservationIgnored var changed: (Feature) -> Void = { _ in }
-    static let starter: Set<Page> = [.battery, .storage, .clipboard, .tools]
+    static let starter: Set<Page> = [.battery, .storage, .apps, .clipboard, .tools]
 
     private init() {
         let d = UserDefaults.standard
@@ -65,6 +67,14 @@ final class Features {
             // Two apps drawing over the same notch, or answering the same keys, would fight.
             if [.island, .switcher].contains(f), saved == nil, Self.vorssaintRunning { initial = false }
             if saved ?? initial { on.insert(f) }
+        }
+        // Parts that were split off, or came with 0.3, follow the part they grew out of.
+        if !d.bool(forKey: "parts.3") {
+            d.set(true, forKey: "parts.3")
+            if d.bool(forKey: "launched") {
+                for (old, new) in [(Page.storage, [Page.apps, .devclean]), (.processes, [.ports]), (.tools, [.capture, .modes])] where installed.contains(old) { installed.formUnion(new) }
+                store()
+            }
         }
     }
     static var vorssaintRunning: Bool { !NSRunningApplication.runningApplications(withBundleIdentifier: "com.vorssaint.utils").isEmpty }
@@ -90,7 +100,7 @@ final class Features {
         guard p.optional, installed.insert(p).inserted else { return }
         store()
         Feature.allCases.filter { $0.page == p && on.contains($0) }.forEach { if $0.needsAccessibility { Access.requestAccessibility() }; changed($0) }
-        HotKeys.shared.update()
+        HotKeys.shared.update(); if p == .modes { Modes.shared.updateMenu() }; if p == .fans { FanController.shared.resume() }
     }
     func remove(_ p: Page) {
         guard installed.contains(p) else { return }

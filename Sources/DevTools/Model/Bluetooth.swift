@@ -62,6 +62,7 @@ final class Bluetooth {
         if options.restore { Self.power = true; on = true }
     }
 
+    var inputConnected: Bool { list().contains { $0.connected && $0.input } }
     func refresh() { on = Self.power; devices = on ? list() : [] }
     func toggle() {
         Self.power.toggle(); offByUs = false; reasons = []

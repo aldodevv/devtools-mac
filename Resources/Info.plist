@@ -19,5 +19,7 @@
 <key>NSDownloadsFolderUsageDescription</key><string>DevTools measures folder sizes for the storage page.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>DevTools turns Bluetooth off when the Mac is locked, asleep or low on battery.</string>
 <key>NSAudioCaptureUsageDescription</key><string>DevTools passes the sound of an app through to give it its own volume. Nothing is recorded.</string>
+<key>NSCalendarsFullAccessUsageDescription</key><string>DevTools shows your next event in the Dynamic Island. Nothing leaves this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>DevTools records the microphone only when you turn that on for a screen recording.</string>
 <key>NSFaceIDUsageDescription</key><string>DevTools unlocks your passwords.</string>
 </dict></plist>

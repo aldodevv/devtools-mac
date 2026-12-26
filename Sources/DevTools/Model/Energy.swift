@@ -113,7 +113,6 @@ final class EnergyTracker {
 @MainActor @Observable
 final class ProcessStore {
     var rows: [ProcRow] = []
-    var ports: [ListeningPort] = []
     var message: String?
     @ObservationIgnored private let reader = ProcReader()
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -133,9 +132,6 @@ final class ProcessStore {
         }
     }
     func stop() { task?.cancel(); task = nil }
-    func loadPorts() async {
-        ports = PortParser.parse(await Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"]).output)
-    }
     func end(_ pid: Int32, name: String, force: Bool) {
         // The pid may have been reused while the dialog was open.
         let now = (ProcReader.path(pid) as NSString).lastPathComponent

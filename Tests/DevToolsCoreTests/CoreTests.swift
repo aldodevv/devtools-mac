@@ -180,4 +180,65 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(VaultBox.wrapKey(try a.sharedSecretFromKeyAgreement(with: b.publicKey), salt: salt), VaultBox.wrapKey(try b.sharedSecretFromKeyAgreement(with: a.publicKey), salt: salt))
         for _ in 0..<50 { let p = PasswordMaker.make(length: 16); XCTAssertEqual(p.count, 16); XCTAssertTrue(p.contains(where: \.isNumber) && p.contains(where: \.isUppercase)) }
     }
+    func testDevArtifactsNeedTheirProjectFile() {
+        func a(_ n: String, _ s: Set<String>, _ i: Set<String> = []) -> String? { DevRules.artifact(n, siblings: s, inside: { i.contains($0) })?.title }
+        XCTAssertNotNil(a("node_modules", ["package.json"])); XCTAssertNil(a("node_modules", ["readme"]))
+        XCTAssertEqual(a("build", ["pubspec.yaml"]), "Flutter build"); XCTAssertNil(a("build", ["package.json"])); XCTAssertNil(a("build", ["Package.swift"])); XCTAssertNil(a("src", ["package.json", "Cargo.toml"]))
+        XCTAssertNil(a(".venv", [])); XCTAssertNotNil(a(".venv", [], ["pyvenv.cfg"])); XCTAssertNil(a("target", ["package.json"])); XCTAssertNotNil(a("Pods", ["Podfile"]))
+        XCTAssertEqual(DevRules.flutterVersion(Data(#"{"flutter":"3.1"}"#.utf8)), "3.1"); XCTAssertEqual(DevRules.flutterVersion(Data(#"{"flutterSdkVersion":"3.2"}"#.utf8)), "3.2")
+        let j = #"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-2":[{"udid":"7F2C2B9E-0000-4000-8000-000000000001","name":"A","state":"Shutdown","isAvailable":true,"dataPathSize":5},{"udid":"--all","name":"B"}]}}"#
+        let l = SimulatorInfo.parse(Data(j.utf8)); XCTAssertEqual(l.count, 1); XCTAssertEqual(l[0].runtime, "iOS 27.2"); XCTAssertFalse(l[0].booted)
+    }
+    func testCoolGate() {
+        var g = CoolGate(); func u(_ t: Double, _ now: Double, hot: Double = 80) -> Bool { g.update(average: t, smooth: t, hottest: hot, above: 75, now: now) }
+        XCTAssertFalse(u(90, 0)); XCTAssertFalse(u(60, 5)); XCTAssertFalse(u(76, 10)); XCTAssertTrue(u(76, 15))
+        XCTAssertTrue(u(60, 40)); XCTAssertTrue(u(70, 90)); XCTAssertFalse(u(66, 95)); XCTAssertTrue(u(50, 100, hot: 101))
+        func rpm(_ t: Double, _ hot: Double = 80) -> Double? { FanPolicy.targetRPM(mode: .cool(above: 75, percent: 80), average: t, hottest: hot, min: 2000, max: 6000) }
+        XCTAssertEqual(rpm(70), 5200); XCTAssertEqual(rpm(75), 5200); XCTAssertEqual(rpm(81)!, 5600, accuracy: 0.1); XCTAssertEqual(rpm(95), 6000); XCTAssertEqual(rpm(70, 100), 6000)
+        let m = FanMode.cool(above: 75, percent: 80); XCTAssertEqual(try JSONDecoder().decode(FanMode.self, from: JSONEncoder().encode(m)), m)
+    }
+    func testPinnedClipsStay() throws {
+        var h = ClipHistory(limit: 2); _ = h.add(Clip(.text("keep"))); _ = h.pin(h.items[0].id, true)
+        for t in ["a", "b", "c"] { _ = h.add(Clip(.text(t))) }
+        XCTAssertEqual(h.recent.map(\.content), [.text("c"), .text("b")]); XCTAssertEqual(h.pinned.map(\.content), [.text("keep")])
+        _ = h.add(Clip(.text("keep"))); XCTAssertEqual(h.pinned.count, 1); XCTAssertEqual(h.items.count, 3)
+        XCTAssertEqual(h.clear().count, 2); XCTAssertEqual(h.items.count, 1)
+        XCTAssertEqual(try JSONDecoder().decode([Clip].self, from: JSONEncoder().encode(h.pinned)), h.pinned)
+        _ = h.add(Clip(.text("x"))); _ = h.add(Clip(.text("y"))); XCTAssertEqual(h.pin(h.pinned[0].id, false).count, 1); XCTAssertEqual(h.items.count, 2)
+    }
+    func testTidy() {
+        let j = #"{"z":1.10,"a":[ ],"s":"x, {y}: \"q\" é","n":[1,{"b":null}]}"#, p = TextTidy.json.apply(j)!
+        XCTAssertEqual(p, "{\n  \"z\": 1.10,\n  \"a\": [],\n  \"s\": \"x, {y}: \\\"q\\\" é\",\n  \"n\": [\n    1,\n    {\n      \"b\": null\n    }\n  ]\n}")
+        XCTAssertEqual(TextTidy.minify.apply(p), j.replacingOccurrences(of: "[ ]", with: "[]")); XCTAssertNil(TextTidy.json.apply("{oops"))
+        XCTAssertEqual(TextTidy.trim.apply("a  \n\n\n b\n\n"), "a\n\n b"); XCTAssertEqual(TextTidy.base64.apply("aGVsbG8gd29ybGQ="), "hello world"); XCTAssertEqual(TextTidy.url.apply("a%20b"), "a b")
+        XCTAssertTrue(TextTidy.jwt.apply("eyJhIjoxfQ.eyJiIjoyfQ.sig")!.contains("\"b\": 2")); XCTAssertEqual(TextTidy.options(for: "hello"), [])
+        XCTAssertNotNil(TextTidy.xml.apply("<a><b>1</b></a>"))
+    }
+    func testServers() {
+        func l(_ e: String, _ a: String...) -> Launch { Launch(exec: e, args: a, env: [:]) }
+        let raw: [UInt8] = [2, 0, 0, 0] + Array("/bin/x\0\0\0x\0--a b\0K=v=1\0\0junk".utf8), r = Launch(raw)!
+        XCTAssertEqual(r.exec, "/bin/x"); XCTAssertEqual(r.args, ["x", "--a b"]); XCTAssertEqual(r.env, ["K": "v=1"]); XCTAssertNil(Launch([1, 0]))
+        let node = l("/n/node", "node", "/p/server.js"), sh = l("/bin/sh", "sh", "-c", "node server.js"), npm = l("/n/node", "npm run dev"), claude = l("/x/claude", "claude"), zsh = l("/bin/zsh", "/bin/zsh", "-lc", "npm run dev"), login = l("/bin/zsh", "-zsh")
+        func root(_ c: Launch...) -> Int { ServerRules.root(c.map { ($0, true) }) }
+        XCTAssertEqual(root(node, sh, npm, zsh, claude), 2); XCTAssertEqual(root(node, zsh, claude), 0); XCTAssertEqual(root(node, login), 0); XCTAssertEqual(root(node, npm, login), 1)
+        XCTAssertEqual(ServerRules.root([(node, true), (npm, false)]), 0)
+        XCTAssertEqual(ServerRules.restart(npm), .shell("npm run dev")); XCTAssertEqual(ServerRules.restart(node), .program("/n/node", ["/p/server.js"]))
+        XCTAssertNil(ServerRules.restart(l("/n/node", "next-server (v15)"))); XCTAssertNil(ServerRules.restart(l("/n/node", "npm run dev; rm x")))
+        XCTAssertFalse(ServerRules.label(l("/a", "a", "--token", "hunter2", "--password=hunter2")).contains("hunter2"))
+        XCTAssertEqual(MeetingLink.find([nil, "Join https://us02web.zoom.us/j/1 now"])?.host(), "us02web.zoom.us"); XCTAssertNil(MeetingLink.find(["https://notzoom.us.evil.com/a https://example.com"]))
+        let y = LyricLine.parse("[ar:x]\n[00:01.50] one\n[00:03.00][00:09.00] two"); XCTAssertEqual(y.map(\.at), [1.5, 3, 9]); XCTAssertEqual(LyricLine.index(y, at: 4), 1); XCTAssertNil(LyricLine.index(y, at: 0))
+    }
+    func testBuildHookInRealShell() throws {
+        let d = URL.temporaryDirectory.appending(path: UUID().uuidString), box = d.appending(path: "a box"); try FileManager.default.createDirectory(at: box, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: d) }
+        for t in ["", "a\n"] { XCTAssertEqual(BuildHook.remove(BuildHook.add(t, folder: "/f")), t) }
+        let both = BuildHook.add(ReloadHook.add("a\n", stamp: "/s"), folder: "/f"); XCTAssertEqual(ReloadHook.remove(BuildHook.remove(both)), "a\n"); XCTAssertEqual(BuildHook.remove(ReloadHook.remove(both)), "a\n")
+        try BuildHook.add("", folder: box.path).write(to: d.appending(path: ".zshrc"), atomically: true, encoding: .utf8)
+        try "#!/bin/sh\nexit 3\n".write(to: d.appending(path: "build.sh"), atomically: true, encoding: .utf8); chmod(d.appending(path: "build.sh").path, 0o755)
+        let p = Process(), i = Pipe(); p.executableURL = URL(filePath: "/bin/zsh"); p.arguments = ["-i"]; p.environment = ["HOME": d.path, "PATH": "/usr/bin:/bin", "TERM": "dumb"]; p.currentDirectoryURL = d
+        p.standardInput = i; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+        try p.run(); i.fileHandleForWriting.write(Data("echo hi\n./build.sh --key=hunter2 release\n".utf8)); try i.fileHandleForWriting.close(); p.waitUntilExit()
+        let l = try FileManager.default.contentsOfDirectory(atPath: box.path); XCTAssertEqual(l.count, 1); XCTAssertTrue(l.first?.hasSuffix(".done") == true, "\(l)")
+        let b = BuildRun(try String(contentsOf: box.appending(path: l.first ?? ""), encoding: .utf8))
+        XCTAssertEqual(b?.status, 3); XCTAssertEqual(b?.command, "build.sh release"); XCTAssertNotNil(b?.ended)
+    }
 }

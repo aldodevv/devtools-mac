@@ -4,6 +4,7 @@ import SwiftUI
 struct IslandPage: View {
     @State private var m = IslandModel.shared
     @State private var music = NowPlaying.shared
+    @State private var builds = Builds.shared
     @State private var f = Features.shared
     var body: some View {
         SettingsScroll {
@@ -22,6 +23,13 @@ struct IslandPage: View {
                     SwitchRow("Charger connected and removed", on: $m.options.charging)
                     SwitchRow("Keep awake", on: $m.options.awake)
                 }
+                Card(title: "Live") {
+                    SwitchRow("Next event", note: "Counts down in the last five minutes, with a Join button for video calls", on: Binding(get: { m.options.calendar == true && Agenda.allowed }, set: { m.options.calendar = $0; if $0 { Agenda.shared.ask() } }))
+                    SwitchRow("Builds in the terminal", note: "Adds a short block to .zshrc. Works for flutter, gradle, npm, xcodebuild and more in new terminals", on: Binding(get: { m.options.builds == true && builds.installed }, set: { v in Task { await builds.set(v) } }))
+                    if let p = builds.problem { Notice(text: p, icon: "exclamationmark.triangle") }
+                    SwitchRow("Lyrics", note: "Sends the title and artist to lrclib.net while the music tab is open", on: Binding(get: { m.options.lyrics == true }, set: { m.options.lyrics = $0 }))
+                    Notice(text: "These wait for events. While nothing happens they use no processor time.")
+                }.onAppear { builds.check() }
                 Card(title: "Behavior") {
                     SwitchRow("Open when the pointer is over it", note: "When off, click the notch", on: $m.options.hover)
                     if m.options.hover { SliderRow(title: "Wait before opening", range: 0...1000, step: 50, label: "\(Int(m.options.delay)) ms", value: $m.options.delay) }

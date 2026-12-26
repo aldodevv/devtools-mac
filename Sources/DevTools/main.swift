@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         #if DEBUG
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--islandframes" { Task { await Snapshot.islandFrames(URL(filePath: CommandLine.arguments[2])) }; return }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--servertest", let n = Int(CommandLine.arguments[2]) { Task { await Snapshot.serverTest(n) }; return }
+        if CommandLine.arguments.contains("--pickertest") { Task { RegionPicker.show { print("picked", $0) }; for _ in 0..<4 { try? await Task.sleep(for: .milliseconds(400)); print(RegionPicker.debugState()) }; RegionPicker.debugClose(); print("closed"); exit(0) }; return }
+        if CommandLine.arguments.contains("--devclean") { Task { await Snapshot.devClean() }; return }
         if CommandLine.arguments.contains("--deletetest") { Task { await Snapshot.deleteTest() }; return }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--storageinfo" { Task { await Snapshot.storageInfo(URL(filePath: CommandLine.arguments[2])) }; return }
         if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--selftest2" { Task { await Snapshot.selftest2(CommandLine.arguments[2], CommandLine.arguments[3]) }; return }
@@ -28,7 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         Feature.allCases.filter { Features.shared[$0] }.forEach(apply)
         HotKeys.shared.update(); Sound.shared.start()
         if Features.shared.has(.keyboard) { KeyboardSettings.shared.restoreAtLaunch() }
-        updateMenuTemp()
+        updateMenuTemp(); Modes.shared.updateMenu()
+        if Features.shared.has(.fans) { FanController.shared.resume() }
         // The input tap can only be made once access is granted, so retry when macOS announces a change.
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { InputTap.shared.update() } }
@@ -42,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if args.contains("--panel") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { AppDelegate.shared.togglePanel() } } }
         UserDefaults.standard.set(true, forKey: "launched"); UserDefaults.standard.set(true, forKey: "launched.parts")
     }
-    func applicationWillTerminate(_ n: Notification) { EnergyTracker.shared.save(); ClipboardStore.shared.clear(); BatteryGuard.shared.releaseAll(); NowPlaying.shared.stop() }
+    func applicationWillTerminate(_ n: Notification) { EnergyTracker.shared.save(); ClipboardStore.shared.clear(); BatteryGuard.shared.releaseAll(); Capture.shared.finish(); NowPlaying.shared.stop() }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { if let w = window { w.makeKeyAndOrderFront(nil); NSApp.activate() } else { openWindow() }; return false }
 
     private func apply(_ f: Feature) {
@@ -57,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .invertScroll, .sideButtons, .debounce, .quitGuard, .snippets: InputTap.shared.update()
         case .switcher: Switcher.shared.track(on); InputTap.shared.update()
         case .windowKeys: HotKeys.shared.update()
+        case .heatGuard: on ? HeatGuard.shared.start() : HeatGuard.shared.stop()
         }
     }
 

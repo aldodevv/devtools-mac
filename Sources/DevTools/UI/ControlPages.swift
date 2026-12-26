@@ -5,20 +5,33 @@ import SwiftUI
 struct ClipboardPage: View {
     @State private var c = ClipboardStore.shared
     var body: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                Card { FeatureToggle(feature: .clipboard, icon: "doc.on.clipboard", note: "The last 10 items, in memory only. Passwords from password managers are skipped."); FeatureToggle(feature: .cleanLinks, icon: "link", note: "Removes tracking such as utm_source and fbclid") }
-                Card {
-                    HStack { Text("History").font(.headline); Text("\(c.history.items.count) of 10").foregroundStyle(.secondary).monospacedDigit(); Spacer(); Button("Clear") { c.clear() }.controlSize(.small).disabled(c.history.items.isEmpty) }
-                    if c.history.items.isEmpty { Notice(text: "Copy something, or press \(HotKeys.shared.combo("clipboard")?.label ?? "your shortcut") anywhere to open the picker.") }
-                    ForEach(c.history.items) { i in
-                        HStack { ClipPreview(clip: i).lineLimit(2); Spacer(); if let s = i.source { Text(s).font(.caption).foregroundStyle(.secondary) }
-                            Button("Copy", systemImage: "doc.on.doc") { c.write(i.content); HUD.show("Copied", "checkmark") }; Button("Remove", systemImage: "xmark") { c.remove(i) } }
-                            .labelStyle(.titleAndIcon).buttonStyle(.borderless).padding(.vertical, 3)
-                    }
-                }
-            }.padding(20)
+        SettingsScroll {
+            Card {
+                FeatureToggle(feature: .clipboard, icon: "doc.on.clipboard", note: "The last 10 items, in memory only. Pinned items stay until you unpin them")
+                FeatureToggle(feature: .cleanLinks, icon: "link", note: "Removes tracking such as utm_source and fbclid")
+                HStack(spacing: 10) { Image(systemName: "key").frame(width: 20).foregroundStyle(.secondary); SwitchRow("Keep passwords too", note: "From password managers. Hidden in the list and gone when DevTools quits", on: $c.keepSecrets) }
+            }
+            if !c.history.pinned.isEmpty { Card { HStack { Text("Pinned").font(.headline); Text("\(c.history.pinned.count)").foregroundStyle(.secondary); Spacer() }; ForEach(c.history.pinned) { ClipLine(clip: $0) } } }
+            Card {
+                HStack { Text("Recent").font(.headline); Text("\(c.history.recent.count) of 10").foregroundStyle(.secondary).monospacedDigit(); Spacer(); Button("Clear") { c.clear() }.controlSize(.small).disabled(c.history.recent.isEmpty) }
+                if c.history.recent.isEmpty { Notice(text: "Copy something, or press \(HotKeys.shared.combo("clipboard")?.label ?? "your shortcut") anywhere to open the picker.") }
+                ForEach(c.history.recent) { ClipLine(clip: $0) }
+            }
         }
+    }
+}
+private struct ClipLine: View {
+    let clip: Clip
+    @State private var c = ClipboardStore.shared
+    @State private var tools: [TextTidy] = []
+    var body: some View {
+        HStack(spacing: 10) {
+            ClipPreview(clip: clip).lineLimit(2); Spacer(); if let s = clip.source { Text(s).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+            if !tools.isEmpty { Menu { ForEach(tools, id: \.self) { t in Button(t.rawValue) { c.tidy(clip, t) } } } label: { Label("Tidy", systemImage: "wand.and.stars") }.menuStyle(.borderlessButton).fixedSize() }
+            Button(clip.pinned ? "Unpin" : "Pin", systemImage: clip.pinned ? "pin.slash" : "pin") { c.pin(clip, !clip.pinned) }.help(clip.pinned ? "Unpin" : "Pin")
+            Button("Copy", systemImage: "doc.on.doc") { c.write(clip.content); HUD.show("Copied", "checkmark") }.help("Copy")
+            Button("Remove", systemImage: "xmark") { c.remove(clip) }.help("Remove")
+        }.labelStyle(.iconOnly).buttonStyle(.borderless).padding(.vertical, 3).task(id: clip.id) { if case .text(let s) = clip.content { tools = TextTidy.options(for: s) } }
     }
 }
 
@@ -83,7 +96,7 @@ struct ShortcutsPage: View {
         let clash = ShortcutConflicts.find(HotKeys.all.filter(k.active).compactMap { a in k.combo(a).map { (a.title, $0) } })
         SettingsScroll {
             if !clash.isEmpty { Card { ForEach(clash.sorted { $0.key.code < $1.key.code }, id: \.key) { c in Notice(text: "\(c.key.label) is used by \(c.value.joined(separator: " and "))", icon: "exclamationmark.triangle") } } }
-            ForEach([("DevTools", [Page.overview]), ("Clipboard & Tools", [.clipboard, .ocr, .tools]), ("Passwords & Devices", [.passwords, .bluetooth]), ("Window Layout", [.layout])], id: \.0) { g in
+            ForEach([("DevTools", [Page.overview]), ("Capture & Tools", [.clipboard, .capture, .ocr, .tools]), ("Passwords & Devices", [.passwords, .bluetooth]), ("Window Layout", [.layout])], id: \.0) { g in
                 let l = HotKeys.all.filter { g.1.contains($0.page) && f.has($0.page) }
                 if !l.isEmpty {
                     Card(title: g.0) {
@@ -193,6 +206,7 @@ struct FeaturesPage: View {
 struct ToolGrid: View {
     var minimum: CGFloat = 150
     @State private var t = Tools.shared
+    @State private var cap = Capture.shared
     @State private var f = Features.shared
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 8)], spacing: 8) {
@@ -209,6 +223,10 @@ struct ToolGrid: View {
             tool("Clean keyboard", "sparkles") { CleaningMode.shared.start() }
             tool("Turn display off", "moon") { t.displayOff() }
             tool("Eject disks", "eject") { t.ejectAll() }
+            }
+            if f.has(.capture) {
+                tool("Screenshot", "camera") { Capture.shared.shoot(.area) }
+                tool(cap.recording ? "Stop recording" : "Record screen", "record.circle", cap.recording) { cap.toggleRecording() }
             }
             if f.has(.ocr) { tool("Copy screen text", "text.viewfinder") { OCR.shared.fromScreen() } }
         }.onAppear { t.refresh() }
@@ -261,6 +279,7 @@ struct SettingsPage: View {
                 access("System Audio Recording", "A volume for every app", Sound.permission == 0, "Privacy_AudioCapture")
                 access("Full Disk Access", "A complete storage scan. Optional", nil, "Privacy_AllFiles")
                 access("Automation", "Dark mode", nil, "Privacy_Automation")
+                access("Calendars", "The next event in the island. Optional", Agenda.allowed, "Privacy_Calendars")
             }
         }.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in trusted = Access.accessibility; login = SMAppService.mainApp.status }
     }

@@ -5,9 +5,9 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class IslandModel {
     static let shared = IslandModel()
-    enum Tab: String, CaseIterable, Codable { case music, timer, shelf, clipboard, stats
+    enum Tab: String, CaseIterable, Codable { case music, today, timer, shelf, clipboard, stats
         var icon: String {
-            switch self { case .music: "music.note"; case .timer: "timer"; case .shelf: "tray"; case .clipboard: "doc.on.clipboard"; case .stats: "gauge.with.dots.needle.50percent" }
+            switch self { case .music: "music.note"; case .today: "calendar"; case .timer: "timer"; case .shelf: "tray"; case .clipboard: "doc.on.clipboard"; case .stats: "gauge.with.dots.needle.50percent" }
         }
         var title: String { rawValue.capitalized }
     }
@@ -19,16 +19,19 @@ final class IslandModel {
     var hasNotch = true
     var flash: Flash?
     var shelf: [URL] = []
-    struct Options: Codable, Equatable { var hidden: Set<Tab> = [], music = true, charging = true, awake = true, hover = true, delay = 100.0, glass = false }
+    struct Options: Codable, Equatable { var hidden: Set<Tab> = [], music = true, charging = true, awake = true, hover = true, delay = 100.0, glass = false
+        // Added later. Optional, so settings saved before still open.
+        var calendar: Bool?, builds: Bool?, lyrics: Bool?
+    }
     var options: Options = UserDefaults.standard.json("island", Options.self) ?? Options() {
-        didSet { UserDefaults.standard.setJSON(options, "island"); if options.music != oldValue.music { IslandController.shared.updateMusic() }; if !tabs.contains(tab) { tab = tabs[0] } }
+        didSet { UserDefaults.standard.setJSON(options, "island"); if options.music != oldValue.music { IslandController.shared.updateMusic() }; if options.calendar != oldValue.calendar { Agenda.shared.update() }; if options.builds != oldValue.builds { Builds.shared.update() }; if !tabs.contains(tab) { tab = tabs[0] } }
     }
     var tabs: [Tab] { let t = Tab.allCases.filter { !options.hidden.contains($0) }; return t.isEmpty ? [.stats] : t }
     var timerEnd: Date?
     var timerLength = 0.0
 
-    var active: Bool { flash != nil || timerEnd != nil || NowPlaying.shared.playing || (options.awake && Tools.shared.awake) }
-    var wing: CGFloat { flash != nil || timerEnd != nil ? 62 : 40 }
+    var active: Bool { flash != nil || timerEnd != nil || Agenda.shared.soon != nil || Builds.shared.latest != nil || NowPlaying.shared.playing || (options.awake && Tools.shared.awake) }
+    var wing: CGFloat { flash != nil || timerEnd != nil || Agenda.shared.soon != nil || Builds.shared.latest != nil ? 62 : 40 }
     static let open = CGSize(width: 540, height: 172)
     /// Room around the open island for the overshoot and the shadow. Clicks there go to what is below.
     static let margin = CGSize(width: 30, height: 34)
@@ -56,6 +59,7 @@ final class IslandController {
             guard change, IslandModel.shared.options.charging else { return }
             IslandController.shared.flash(.init(icon: b.plugged ? "bolt.fill" : "battery.75percent", text: "\(b.percent)%", good: b.plugged))
         }
+        Agenda.shared.update(); Builds.shared.update()
         place(); watch()
     }
     func updateMusic() { panel != nil && model.options.music ? NowPlaying.shared.start() : NowPlaying.shared.stop() }
@@ -63,7 +67,7 @@ final class IslandController {
         guard let p = panel else { return }
         if let observer { NotificationCenter.default.removeObserver(observer) }
         PowerEvents.shared.remove("island")
-        NowPlaying.shared.stop(); cancelTimer()
+        NowPlaying.shared.stop(); cancelTimer(); Agenda.shared.update(); Builds.shared.update()
         model.expanded = false; p.orderOut(nil); p.contentView = nil; panel = nil
     }
     /// Re-place the panel when an activity starts or ends.
@@ -97,7 +101,7 @@ final class IslandController {
         if !open, tab == nil, p.frame.insetBy(dx: -4, dy: -4).contains(NSEvent.mouseLocation) { return }
         guard open != model.expanded else { return }
         if open {
-            if tab == nil { model.tab = NowPlaying.shared.active ? .music : model.timerEnd != nil ? .timer : model.shelf.isEmpty ? model.tab : .shelf }
+            if tab == nil { model.tab = Agenda.shared.soon != nil || Builds.shared.latest != nil ? .today : NowPlaying.shared.active ? .music : model.timerEnd != nil ? .timer : model.shelf.isEmpty ? model.tab : .shelf }
             if !model.tabs.contains(model.tab) { model.tab = model.tabs[0] }
             // Grow the window first, animate inside it, and shrink it only when the animation is over.
             let saved = model.expanded; model.expanded = true; place(); model.expanded = saved
@@ -251,12 +255,16 @@ private struct IslandWings: View {
     @ViewBuilder private var left: some View {
         if let f = m.flash { Image(systemName: f.icon).foregroundStyle(f.good ? .green : .white) }
         else if m.timerEnd != nil { Image(systemName: "timer").foregroundStyle(.orange) }
+        else if Agenda.shared.soon != nil { Image(systemName: "calendar").foregroundStyle(.orange) }
+        else if Builds.shared.latest != nil { Image(systemName: "hammer.fill").foregroundStyle(.cyan) }
         else if music.playing { Cover(size: 20, space: space) }
         else { Image(systemName: "cup.and.saucer.fill").foregroundStyle(.orange) }
     }
     @ViewBuilder private var right: some View {
         if let f = m.flash { Text(f.text).monospacedDigit() }
         else if let e = m.timerEnd { Text(timerInterval: Date.now...max(e, .now)).monospacedDigit().foregroundStyle(.orange).multilineTextAlignment(.center) }
+        else if let e = Agenda.shared.soon { Text(timerInterval: Date.now...max(e.start, .now)).monospacedDigit().foregroundStyle(.orange).multilineTextAlignment(.center) }
+        else if let b = Builds.shared.latest { Text(b.started, style: .timer).monospacedDigit().foregroundStyle(.cyan).multilineTextAlignment(.center) }
         else if music.playing { Bars().frame(width: 16, height: 12) }
         else { Circle().fill(.orange).frame(width: 5, height: 5) }
     }
@@ -314,7 +322,7 @@ private struct IslandOpen: View {
             .frame(height: max(m.notch.height, 28)).padding(.horizontal, 14).reveal(0)
             Group {
                 switch m.tab {
-                case .music: MusicTab(space: space); case .timer: TimerTab().reveal(1); case .shelf: ShelfTab().reveal(1); case .clipboard: ClipTab().reveal(1); case .stats: StatsTab().reveal(1)
+                case .music: MusicTab(space: space); case .today: TodayTab().reveal(1); case .timer: TimerTab().reveal(1); case .shelf: ShelfTab().reveal(1); case .clipboard: ClipTab().reveal(1); case .stats: StatsTab().reveal(1)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 20).padding(.bottom, 12)
@@ -334,8 +342,9 @@ private struct MusicTab: View {
     @State private var m = IslandModel.shared
     var body: some View {
         if !music.active { Hint(icon: "music.note", text: music.failed ? "macOS did not allow reading what is playing" : m.options.music ? "Play something in any app" : "Music is off in the settings").reveal(1) } else {
+            VStack(spacing: 8) {
             HStack(spacing: 16) {
-                Cover(size: 72, space: space)
+                Cover(size: m.options.lyrics == true ? 60 : 72, space: space)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(music.title).font(.headline).lineLimit(1)
                     Text(music.artist).font(.callout).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
@@ -349,6 +358,8 @@ private struct MusicTab: View {
                     control(music.playing ? "pause.fill" : "play.fill", music.playing ? "Pause" : "Play", .toggle, 24).reveal(3)
                     control("forward.fill", "Next", .next, 15).reveal(4)
                 }
+            }
+            if m.options.lyrics == true { LyricView().reveal(3) }
             }
         }
     }

@@ -153,6 +153,11 @@ final class Sound {
     private func volume(_ d: AudioObjectID, _ scope: AudioObjectPropertyScope) -> Double? { d == 0 ? nil : CA.get(d, CA.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope), Float(0)).map(Double.init) }
     func setVolume(_ v: Double) { outputVolume = v; CA.set(output, CA.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput), Float(v)) }
     func setInput(_ v: Double) { inputVolume = v; CA.set(input, CA.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeInput), Float(v)) }
+    /// For modes: works without starting anything else here.
+    static var systemVolume: Double? {
+        get { let d = CA.get(CA.system, CA.address(kAudioHardwarePropertyDefaultOutputDevice), AudioObjectID(0)) ?? 0; return d == 0 ? nil : CA.get(d, CA.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput), Float(0)).map(Double.init) }
+        set { if let newValue, let d = CA.get(CA.system, CA.address(kAudioHardwarePropertyDefaultOutputDevice), AudioObjectID(0)), d != 0 { CA.set(d, CA.address(kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput), Float(newValue)) } }
+    }
     enum Role { case output, input, alerts }
     func choose(_ d: AudioObjectID, for r: Role) {
         CA.set(CA.system, CA.address(r == .output ? kAudioHardwarePropertyDefaultOutputDevice : r == .input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultSystemOutputDevice), d)

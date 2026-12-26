@@ -14,6 +14,25 @@ public enum FanMode: Codable, Equatable, Sendable {
     case automatic
     case manual(percent: Double)
     case curve([FanPoint])
+    /// macOS decides until the CPU reaches `above`. Then the fan runs at `percent` or faster until it is cool again.
+    case cool(above: Double, percent: Double)
+}
+
+/// Decides when "cool" takes over. Two warm readings start it, so a short spike does not. It ends well below the start, so it does not flutter.
+public struct CoolGate: Sendable {
+    public static let drop = 8.0, minimum = 60.0
+    public private(set) var on = false
+    private var warm = 0, since = 0.0
+    public init() {}
+    public mutating func update(average: Double, smooth: Double, hottest: Double, above: Double, now: Double) -> Bool {
+        if on {
+            if smooth <= above - Self.drop, hottest < FanPolicy.emergency, now - since >= Self.minimum { on = false; warm = 0 }
+        } else {
+            warm = average >= above ? warm + 1 : 0
+            if warm >= 2 || hottest >= FanPolicy.emergency { on = true; since = now }
+        }
+        return on
+    }
 }
 
 public enum FanPolicy {
@@ -31,6 +50,9 @@ public enum FanPolicy {
         case .curve(let points):
             guard !points.isEmpty else { return nil }
             percent = interpolate(points, at: average)
+        case .cool(let above, let p):
+            // Still climbing: go up to full speed within the next 12 degrees.
+            percent = interpolate([FanPoint(above, p), FanPoint(above + 12, 100)], at: average)
         }
         if hottest >= emergency { return max }
         guard percent.isFinite else { return nil }

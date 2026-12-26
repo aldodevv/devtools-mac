@@ -54,6 +54,9 @@ struct CoreBars: View {
 }
 
 struct FansPage: View {
+    @State private var features = Features.shared
+    @State private var guardian = HeatGuard.shared
+    @State private var pending: Task<Void, Never>?
     @State private var s = Sampler.shared
     @State private var fan = FanController.shared
     var body: some View {
@@ -73,6 +76,7 @@ struct FansPage: View {
                     }
                 }
                 if s.fans.isEmpty { Card { Notice(text: "This Mac has no fan.", icon: "fan.slash") } } else { control }
+                Card(title: "Heat warning") { heat }
             }.padding(20)
         }
         .onAppear { s.begin(); fan.refresh() }.onDisappear { s.end() }
@@ -86,7 +90,13 @@ struct FansPage: View {
     }
     private var automatic: some View {
         let now = s.fans.first.map { f in f.rpm < 1 ? "The fan is off" : "It runs at \(Fmt.num(f.rpm)) rpm" } ?? ""
-        return Notice(text: "Automatic: macOS decides from all its sensors and has no fixed starting temperature. \(now)\(s.cpuTemp.map { " with the CPU at \(Int($0))°" } ?? ""). To choose the temperatures yourself, use Curve.")
+        return Notice(text: "macOS decides from all its sensors and has no fixed starting temperature. \(now)\(s.cpuTemp.map { " with the CPU at \(Int($0))°" } ?? ""). To choose the temperature yourself, use Auto cool.")
+    }
+    /// A slider sends its last value once, not every step.
+    private func later() { pending?.cancel(); pending = Task { try? await Task.sleep(for: .seconds(0.5)); if !Task.isCancelled { fan.commit() } } }
+    @ViewBuilder private var heat: some View {
+        FeatureToggle(feature: .heatGuard, icon: "thermometer.high", note: "Shows which app causes it. Nothing is stopped")
+        if features[.heatGuard] { SliderRow(title: "Warn above", range: 65...100, step: 1, label: "\(Int(guardian.limit))°", value: $guardian.limit) }
     }
     @ViewBuilder private var control: some View {
         Card(title: "Control") {
@@ -105,6 +115,11 @@ struct FansPage: View {
                 }
                 switch fan.choice {
                 case .auto: automatic
+                case .cool:
+                    SliderRow(title: "Start when the CPU is above", range: 55...95, step: 1, label: "\(Int(fan.above))°", value: $fan.above).onChange(of: fan.above) { later() }
+                    SliderRow(title: "Fan speed then", range: 30...100, step: 5, label: Fmt.pct(fan.power), value: $fan.power).onChange(of: fan.power) { later() }
+                    Notice(text: "Below that, macOS decides and the fan may be off. If it still gets hotter, the fan goes up to full speed. It ends at \(Int(fan.above - CoolGate.drop))°, after a minute at least.")
+                    HStack { Spacer(); Button("Reset") { fan.above = 75; fan.power = 80 }.controlSize(.small) }
                 case .manual:
                     HStack {
                         Slider(value: $fan.percent, in: 0...100) { if !$0 { fan.commit() } }
@@ -227,50 +242,82 @@ struct BatteryPage: View {
 
 struct ProcessesPage: View {
     @State private var store = ProcessStore()
-    @State private var ports = false
     @State private var search = ""
     @State private var selection: Int32?
-    @State private var portSel: String?
     @State private var ending: (pid: Int32, name: String)?
     @State private var order = [KeyPathComparator(\ProcRow.cpu, order: .reverse)]
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("View", selection: $ports) { Text("Processes").tag(false); Text("Ports").tag(true) }.pickerStyle(.segmented).labelsHidden().fixedSize()
                 TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(maxWidth: 220)
                 Spacer()
                 if let m = store.message { Text(m).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-                if ports { Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.loadPorts() } }.labelStyle(.iconOnly) }
                 Button("End…") { ending = target }.disabled(target == nil)
             }.padding(12)
-            if ports {
-                Table(store.ports.filter { search.isEmpty || "\($0.port)".contains(search) || $0.process.localizedCaseInsensitiveContains(search) }, selection: $portSel) {
-                    TableColumn("Port") { Text(String($0.port)).monospacedDigit() }.width(70)
-                    TableColumn("Process", value: \.process)
-                    TableColumn("Address") { Text($0.address == "*" ? "All interfaces" : $0.address).foregroundStyle(.secondary) }
-                    TableColumn("PID") { Text(String($0.pid)).monospacedDigit().foregroundStyle(.secondary) }.width(70)
-                }
-            } else {
-                Table(store.rows.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }.sorted(using: order), selection: $selection, sortOrder: $order) {
-                    TableColumn("Name", value: \.name) { r in HStack(spacing: 8) { Image(nsImage: Icons.of(r.app.isEmpty ? r.path : r.app)).resizable().frame(width: 16, height: 16); Text(r.name) } }
-                    TableColumn("CPU", value: \.cpu) { Text(Fmt.num($0.cpu, 1) + "%").monospacedDigit() }.width(70)
-                    TableColumn("Memory", value: \.memory) { Text(Fmt.bytes($0.memory)).monospacedDigit() }.width(90)
-                    TableColumn("Power", value: \.milliwatts) { Text(Fmt.num($0.milliwatts) + " mW").monospacedDigit() }.width(80)
-                    TableColumn("PID", value: \.pid) { Text(String($0.pid)).monospacedDigit().foregroundStyle(.secondary) }.width(60)
-                }
+            Table(store.rows.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }.sorted(using: order), selection: $selection, sortOrder: $order) {
+                TableColumn("Name", value: \.name) { r in HStack(spacing: 8) { Image(nsImage: Icons.of(r.app.isEmpty ? r.path : r.app)).resizable().frame(width: 16, height: 16); Text(r.name) } }
+                TableColumn("CPU", value: \.cpu) { Text(Fmt.num($0.cpu, 1) + "%").monospacedDigit() }.width(70)
+                TableColumn("Memory", value: \.memory) { Text(Fmt.bytes($0.memory)).monospacedDigit() }.width(90)
+                TableColumn("Power", value: \.milliwatts) { Text(Fmt.num($0.milliwatts) + " mW").monospacedDigit() }.width(80)
+                TableColumn("PID", value: \.pid) { Text(String($0.pid)).monospacedDigit().foregroundStyle(.secondary) }.width(60)
             }
         }
         .onAppear { store.start() }.onDisappear { store.stop() }
-        .onChange(of: ports) { _, on in if on { store.stop(); Task { await store.loadPorts() } } else { store.start() } }
         .confirmationDialog("End \(ending?.name ?? "")?", isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), presenting: ending) { e in
-            Button("Quit") { finish(e, false) }; Button("Force Quit", role: .destructive) { finish(e, true) }
+            Button("Quit") { store.end(e.pid, name: e.name, force: false) }; Button("Force Quit", role: .destructive) { store.end(e.pid, name: e.name, force: true) }
         } message: { _ in Text("Unsaved changes may be lost.") }
     }
-    private var target: (pid: Int32, name: String)? {
-        ports ? store.ports.first { $0.id == portSel }.map { ($0.pid, $0.process) } : store.rows.first { $0.pid == selection }.map { ($0.pid, $0.name) }
+    private var target: (pid: Int32, name: String)? { store.rows.first { $0.pid == selection }.map { ($0.pid, $0.name) } }
+}
+
+struct PortsPage: View {
+    @State private var p = LocalPorts.shared
+    @State private var others = false
+    var body: some View {
+        SettingsScroll {
+            Card {
+                HStack { Text("Your servers").font(.headline); Spacer(); if let m = p.message { Text(m).font(.callout).foregroundStyle(.secondary).lineLimit(1) }; Button("Refresh", systemImage: "arrow.clockwise") { Task { p.message = nil; await p.load() } }.labelStyle(.iconOnly).buttonStyle(.borderless) }
+                if p.mine.isEmpty { Notice(text: p.loaded ? "No local server is running. Start one, for example with npm run dev, and it shows up here." : "Looking…", icon: "network") }
+                ForEach(p.mine) { ServerRow(server: $0, compact: false) }
+            }
+            let l = p.servers.filter { !$0.mine }
+            if !l.isEmpty {
+                Card {
+                    Button { others.toggle() } label: { HStack { Image(systemName: "chevron.right").rotationEffect(.degrees(others ? 90 : 0)).font(.caption.weight(.semibold)); Text("Used by apps and macOS").font(.headline); Text("\(l.count)").foregroundStyle(.secondary); Spacer() }.contentShape(.rect) }.buttonStyle(.plain)
+                    if others { ForEach(l) { s in HStack { Text(verbatim: "\(s.port)").font(.body.monospaced()).frame(width: 60, alignment: .leading); Text(s.program).lineLimit(1); Spacer(); Text(s.open ? "All networks" : "This Mac only").font(.caption).foregroundStyle(.secondary) } } }
+                }
+            }
+        }.task { while !Task.isCancelled { if !Sampler.shared.hidden { await p.load() }; try? await Task.sleep(for: .seconds(6), tolerance: .seconds(2)) } }
     }
-    private func finish(_ e: (pid: Int32, name: String), _ force: Bool) {
-        store.end(e.pid, name: e.name, force: force)
-        if ports { Task { try? await Task.sleep(for: .seconds(0.5)); await store.loadPorts() } }
+}
+/// One local server with everything that can be done to it, on the page and in the menu bar panel.
+struct ServerRow: View {
+    let server: LocalServer, compact: Bool
+    @State private var p = LocalPorts.shared
+    var body: some View {
+        let s = server, busy = p.busy.contains(s.id)
+        HStack(spacing: 10) {
+            Text(verbatim: "\(s.port)").font(.body.monospaced().weight(.semibold)).frame(width: compact ? 46 : 60, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(s.project).lineLimit(1)
+                if !compact { Text("\(s.command)\(s.since.map { ", since \($0.formatted(.relative(presentation: .named)))" } ?? "")").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(s.folder) }
+                if !compact, s.open { Text("Others on your network can reach it").font(.caption).foregroundStyle(.orange) }
+            }
+            Spacer(minLength: 4)
+            if busy { ProgressView().controlSize(.small) } else {
+                Button("Open in browser", systemImage: "safari") { NSWorkspace.shared.open(s.url) }.help("Open in browser")
+                Button("Restart", systemImage: "arrow.clockwise") { Task { await p.restart(s) } }.disabled(!p.canRestart(s)).help(p.canRestart(s) ? "Restart. Its output goes to a log file" : "This program hides how it was started, so DevTools cannot repeat it")
+                if p.stubborn.contains(s.id) { Button("Force stop", systemImage: "xmark.octagon.fill") { Task { await p.stop(s, force: true) } }.foregroundStyle(.red).help("Force stop") }
+                else { Button("Stop", systemImage: "stop.fill") { Task { await p.stop(s) } }.help("Stop") }
+                if !compact {
+                    Menu {
+                        Button("Copy address") { ClipboardStore.shared.write(.text(s.url.absoluteString)); HUD.show("Copied", "checkmark") }
+                        Button("Show folder") { NSWorkspace.shared.open(URL(filePath: s.folder)) }
+                        if FileManager.default.fileExists(atPath: LocalPorts.log(s).path) { Button("Open log") { NSWorkspace.shared.open(LocalPorts.log(s)) } }
+                        Button("Force stop", role: .destructive) { Task { await p.stop(s, force: true) } }
+                    } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                }
+            }
+        }.labelStyle(.iconOnly).buttonStyle(.borderless).frame(minHeight: compact ? 30 : 38)
     }
 }

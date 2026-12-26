@@ -237,13 +237,14 @@ final class StorageStore {
                           expandable: n.isFolder && n.url.pathExtension != "app" && Self.kind(n.url) != .system, rule: rule, depth: depth)
     }
     private static func reason(_ r: TrashRule) -> String? { if case .locked(let w) = r { w } else { nil } }
-    func rows(search: String) -> [StorageRow] {
-        let base: [DiskNode] = switch filter {
-        case .all: search.isEmpty ? top : top + system
+    func rows(search: String, apps only: Bool = false) -> [StorageRow] {
+        let base: [DiskNode] = if only { top.filter { Self.kind($0.url) == .apps } } else { switch filter {
+        // Apps have their own page.
+        case .all: (search.isEmpty ? top : top + system).filter { Self.kind($0.url) != .apps }
         case .safe: safeNodes
         case .kind(.system): system
         case .kind(let k): top.filter { Self.kind($0.url) == k }
-        }
+        } }
         var out: [StorageRow] = []
         func add(_ r: StorageRow) {
             out.append(r)

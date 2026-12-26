@@ -141,6 +141,7 @@ struct ClipPreview: View {
     let clip: Clip
     var body: some View {
         switch clip.content {
+        case .text(let s) where clip.secret: Label("Password, \(s.count) characters", systemImage: "key")
         case .text(let s): Text(s.prefix(300).trimmingCharacters(in: .whitespacesAndNewlines))
         case .files(let u): Label(u.count == 1 ? u[0].lastPathComponent : "\(u.count) files", systemImage: "doc")
         case .image(let f, _, let label):
@@ -205,13 +206,14 @@ struct ClipPickerView: View {
     @State private var index = 0
     @FocusState private var focused: Bool
     var body: some View {
-        let items = store.history.items
+        let items = ordered
         VStack(spacing: 2) {
             if items.isEmpty { Text("Nothing copied yet").foregroundStyle(.secondary).padding(24) }
             ForEach(Array(items.enumerated()), id: \.element.id) { i, c in
                 HStack(spacing: 10) {
-                    Text("\((i + 1) % 10)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary).frame(width: 14)
+                    Text(c.pinned ? letter(i - store.history.recent.count) : "\((i + 1) % 10)").font(.caption.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary).frame(width: 14)
                     ClipPreview(clip: c).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    if c.pinned { Image(systemName: "pin.fill").font(.caption).foregroundStyle(.orange) }
                 }
                 .padding(.horizontal, 10).frame(height: 32)
                 .background(i == index ? AnyShapeStyle(.tint.opacity(0.25)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 9))
@@ -227,14 +229,17 @@ struct ClipPickerView: View {
             case .upArrow: index = max(0, index - 1)
             case .return: choose(index)
             default:
-                guard let n = Int(k.characters) else { return .ignored }
-                choose((n + 9) % 10)
+                if let n = Int(k.characters) { let i = (n + 9) % 10; if i < store.history.recent.count { choose(i) } }
+                else if let v = k.characters.lowercased().unicodeScalars.first?.value, (97...122).contains(v) { choose(store.history.recent.count + Int(v) - 97) } else { return .ignored }
             }
             return .handled
         }
     }
+    /// The newest clips have numbers, pinned ones have letters.
+    private var ordered: [Clip] { store.history.recent + store.history.pinned.prefix(12) }
+    private func letter(_ i: Int) -> String { String(UnicodeScalar(UInt8(65 + min(25, max(0, i))))) }
     private func choose(_ i: Int) {
-        let items = store.history.items
+        let items = ordered
         guard items.indices.contains(i) else { return }
         ClipPicker.close(); store.paste(items[i])
     }
