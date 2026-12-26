@@ -28,7 +28,7 @@ Diperiksa dari bundle di `/Applications` (Info.plist, entitlement, framework, na
 
 **Ditambah di 0.2:** pasang/lepas fitur, peringatan app boros baterai (hitung mundur, lalu dijeda sampai dicas), volume dan output per app, Bluetooth otomatis, window switcher, editor config dengan pemeriksaan dan muat ulang shell, brankas password (Secure Enclave), pengaturan OCR, daftar shortcut dengan deteksi bentrok, pengaturan island, tema dan Liquid Glass.
 
-**Ditambah setelah 0.2:** Dev Cleanup (build, paket, cache, simulator, versi SDK), kipas Auto cool di atas suhu pilihan, peringatan panas yang menyebut app penyebabnya, server lokal (buka, restart, hentikan), pin dan perapih teks di clipboard, mode di menu bar, screenshot dan perekam layar, jadwal + build + lirik di island.
+**Ditambah setelah 0.2:** Dev Cleanup (build, paket, cache, simulator, versi SDK), kipas Auto cool di atas suhu pilihan, peringatan panas yang menyebut app penyebabnya, server lokal (buka, restart, hentikan), pin dan perapih teks di clipboard, mode di panel dan klik kanan ikon menu bar, screenshot dan perekam layar, jadwal + build + lirik di island.
 
 **Belum ada:** preview di Dock, brightness monitor eksternal, smooth scrolling, notifikasi di island, pemantau AI agent, update app di luar Homebrew, radial menu, kompresi media, pilihan bahasa, aturan switcher per app.
 

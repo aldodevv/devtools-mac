@@ -39,13 +39,11 @@ enum Brightness {
 @MainActor @Observable
 final class Modes {
     static let shared = Modes()
-    var list: [Mode] = UserDefaults.standard.json("modes", [Mode].self) ?? Mode.standard { didSet { UserDefaults.standard.setJSON(list, "modes"); updateMenu() } }
-    private(set) var active: String? = UserDefaults.standard.string(forKey: "modes.active") { didSet { UserDefaults.standard.set(active, forKey: "modes.active"); updateMenu() } }
-    var inMenuBar: Bool = UserDefaults.standard.object(forKey: "modes.menu") as? Bool ?? true { didSet { UserDefaults.standard.set(inMenuBar, forKey: "modes.menu"); updateMenu() } }
+    var list: [Mode] = UserDefaults.standard.json("modes", [Mode].self) ?? Mode.standard { didSet { UserDefaults.standard.setJSON(list, "modes") } }
+    private(set) var active: String? = UserDefaults.standard.string(forKey: "modes.active") { didSet { UserDefaults.standard.set(active, forKey: "modes.active") } }
     var current: Mode? { list.first { $0.id == active } }
     /// How the Mac was before the first mode, to go back to it.
     @ObservationIgnored private var before: Mode? = UserDefaults.standard.json("modes.before", Mode.self) { didSet { UserDefaults.standard.setJSON(before, "modes.before") } }
-    @ObservationIgnored private var item: NSStatusItem?
     @ObservationIgnored private let handler = Handler()
 
     private static func snapshot() -> Mode {
@@ -90,11 +88,8 @@ final class Modes {
 
     // MARK: Menu bar
 
-    func updateMenu() {
-        guard Features.shared.has(.modes), inMenuBar, NSApp.isRunning else { if let item { NSStatusBar.system.removeStatusItem(item) }; item = nil; return }
-        let i = item ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item = i
-        i.button?.image = NSImage(systemSymbolName: current?.icon ?? "slider.horizontal.3", accessibilityDescription: current.map { "Mode: \($0.name)" } ?? "Modes")
-        i.button?.toolTip = current.map { "\($0.name) is on" } ?? "Modes"
+    /// Shown by a right-click on the DevTools icon, so modes need no icon of their own.
+    func menu() -> NSMenu {
         let menu = NSMenu()
         for m in list {
             let x = NSMenuItem(title: m.name, action: #selector(Handler.pick(_:)), keyEquivalent: ""); x.target = handler; x.representedObject = m.id
@@ -103,7 +98,7 @@ final class Modes {
         menu.addItem(.separator())
         if active != nil { let o = NSMenuItem(title: "Turn Off", action: #selector(Handler.off), keyEquivalent: ""); o.target = handler; menu.addItem(o) }
         let e = NSMenuItem(title: "Edit Modes…", action: #selector(Handler.edit), keyEquivalent: ""); e.target = handler; menu.addItem(e)
-        i.menu = menu
+        return menu
     }
     @MainActor final class Handler: NSObject {
         @objc func pick(_ s: NSMenuItem) { if let m = Modes.shared.list.first(where: { $0.id == s.representedObject as? String }) { Modes.shared.toggle(m) } }

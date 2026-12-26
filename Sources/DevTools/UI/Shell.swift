@@ -56,7 +56,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .keyboard: KeyboardSettings.shared.clearRemaps()
         case .passwords: Passwords.shared.lock()
         case .tools: Tools.shared.stopAwake()
-        case .modes: Modes.shared.turnOff(); Modes.shared.updateMenu()
+        case .modes: Modes.shared.turnOff()
         case .capture: Capture.shared.stop()
         case .island: Task { Builds.shared.check(); if Builds.shared.installed { await Builds.shared.set(false) } }
         default: break
@@ -116,8 +116,8 @@ struct QuickPanel: View {
                     .padding(10).background(.quinary, in: .rect(cornerRadius: 11))
             }
             if features.has(.modes) {
-                HStack(spacing: 6) {
-                    ForEach(modes.list.prefix(5)) { m in
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: min(5, max(1, modes.list.count))), spacing: 6) {
+                    ForEach(modes.list) { m in
                         let on = modes.active == m.id
                         Button { modes.toggle(m) } label: { VStack(spacing: 4) { Image(systemName: m.icon).font(.system(size: 14)).frame(height: 17); Text(m.name).font(.caption2).lineLimit(1).minimumScaleFactor(0.8) }.frame(maxWidth: .infinity).frame(height: 44).padding(.horizontal, 2).foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary)).background(on ? AnyShapeStyle(Color(light: 0x1B64BE, dark: 0x1B64BE)) : AnyShapeStyle(.quinary), in: .rect(cornerRadius: 11)).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
                     }

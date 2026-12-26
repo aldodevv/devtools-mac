@@ -100,7 +100,7 @@ final class Features {
         guard p.optional, installed.insert(p).inserted else { return }
         store()
         Feature.allCases.filter { $0.page == p && on.contains($0) }.forEach { if $0.needsAccessibility { Access.requestAccessibility() }; changed($0) }
-        HotKeys.shared.update(); if p == .modes { Modes.shared.updateMenu() }; if p == .fans { FanController.shared.resume() }
+        HotKeys.shared.update(); if p == .fans { FanController.shared.resume() }
     }
     func remove(_ p: Page) {
         guard installed.contains(p) else { return }

@@ -7,8 +7,7 @@ struct ModesPage: View {
     var body: some View {
         SettingsScroll {
             Card {
-                SwitchRow("Show modes in the menu bar", note: "Click the icon there to switch. They are also in the DevTools panel", on: $m.inMenuBar)
-                Notice(text: "Turning a mode off puts everything it changed back to how it was.")
+                Notice(text: "Click the DevTools icon in the menu bar to switch modes, or right-click it for just the list. Turning a mode off puts everything it changed back to how it was.")
             }
             ForEach($m.list) { $x in
                 Card {

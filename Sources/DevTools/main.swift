@@ -26,13 +26,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = Self.menuIcon()
         item.button?.imagePosition = .imageLeading
-        item.button?.target = self; item.button?.action = #selector(togglePanel)
+        item.button?.target = self; item.button?.action = #selector(iconClicked); item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         buildMenu(); Self.applyAppearance(); BatteryGuard.shared.recover()
         Features.shared.changed = { [weak self] in self?.apply($0) }
         Feature.allCases.filter { Features.shared[$0] }.forEach(apply)
         HotKeys.shared.update(); Sound.shared.start()
         if Features.shared.has(.keyboard) { KeyboardSettings.shared.restoreAtLaunch() }
-        updateMenuTemp(); Modes.shared.updateMenu()
+        updateMenuTemp()
         if Features.shared.has(.fans) { FanController.shared.resume() }
         // The input tap can only be made once access is granted, so retry when macOS announces a change.
         DistributedNotificationCenter.default().addObserver(forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
@@ -75,6 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         _ = read()
     }
 
+    /// A click opens the panel, a right-click (or Control-click) lists the modes.
+    @objc private func iconClicked() {
+        let e = NSApp.currentEvent
+        guard Features.shared.has(.modes), e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true else { return togglePanel() }
+        MenuPanel.close()
+        item.menu = Modes.shared.menu(); item.button?.performClick(nil); item.menu = nil
+    }
     @objc func togglePanel() { if let b = item.button { MenuPanel.toggle(from: b) } }
     var panelOpen: Bool { MenuPanel.isOpen }
     func windowDidChangeOcclusionState(_ n: Notification) {
