@@ -7,10 +7,13 @@ public enum TrashRule: Equatable, Sendable {
     case ask
     /// Allowed too, but the person should know what it does before they confirm.
     case warn(String)
+    /// Part of macOS. Allowed, but asked about in its own way.
+    case system(String)
     /// macOS itself refuses this, so offering it would only fail.
     case locked(String)
     public var allowed: Bool { if case .locked = self { false } else { true } }
-    public var warning: String? { if case .warn(let w) = self { w } else { nil } }
+    public var warning: String? { switch self { case .warn(let w), .system(let w): w; default: nil } }
+    public var isSystem: Bool { if case .system = self { true } else { false } }
 }
 
 /// Says what happens when something is moved to the Trash. The choice stays with the user:
@@ -40,21 +43,27 @@ public enum StoragePolicy {
             }
             if first == "Users" { return parts.count > 2 && parts[1] == "Shared" ? .ask : .locked("Belongs to another user") }
             if path == "/opt/homebrew" { return .warn("Homebrew and everything you installed with it") }
-            if first == "Library" { return .warn(parts.count == 2 ? "Shared by the whole Mac. Apps and macOS look for this folder" : "Shared by all apps and users of this Mac") }
-            return first == "opt" || first == "usr" ? .warn("Installed by a developer tool") : .warn("Part of macOS")
+            if first == "Library" {
+                if parts.contains(where: { $0.lowercased().hasPrefix("com.apple.") }) { return .system("Used by macOS") }
+                if parts.count == 2, StorageGuide.sharedFolders.contains(parts[1]) { return .system("Shared by the whole Mac. Apps and macOS look for this folder") }
+                return .warn("Shared by all apps and users of this Mac")
+            }
+            return first == "opt" || first == "usr" ? .warn("Installed by a developer tool") : .system("Part of macOS")
         }
         let r = path.dropFirst(home.count + 1).split(separator: "/").map(String.init), rel = r.joined(separator: "/")
         guard !r.isEmpty else { return .locked("Your home folder") }
         if fixed.contains(rel) { return .locked("macOS protects this folder. Open it and pick from inside") }
         if r[0] == ".Trash" { return .locked("This is the Trash. Empty it in Finder") }
         if secrets.contains(r[0]) { return .warn("Keys or passwords. You may lose access to servers and accounts") }
-        if r.count >= 2, r[0] == "Library", r[1] == "Keychains" { return .warn("All passwords and certificates saved on this Mac") }
+        if r.count >= 2, r[0] == "Library", r[1] == "Keychains" { return .system("All passwords and certificates saved on this Mac") }
         if rel.hasPrefix("Library/Application Support/DevTools/Vault") || rel == "Library/Application Support/DevTools" { return .warn("Your DevTools passwords") }
         if rel == "Library/Mobile Documents/com~apple~CloudDocs" || r.starts(with: ["Library", "Mobile Documents"]) { return .warn("iCloud Drive. It is also removed from your other devices") }
         let apple = r[0] == "Library" && r.contains { let n = $0.lowercased(); return n.hasPrefix("com.apple.") || n.hasPrefix("group.com.apple.") || n == "apple" }
         // Videos and pictures that macOS downloads again when you choose them.
         if apple, r.contains(where: { $0.hasPrefix("com.apple.wallpaper") || $0.hasPrefix("com.apple.idleassetsd") }) { return .ask }
-        if apple { return .warn("Used by macOS or an Apple app, which may lose settings or data") }
+        if apple, r.contains(where: { $0.lowercased().hasPrefix("com.apple.dt.") }) { return .warn("Xcode data. Xcode makes most of it again") }
+        if apple { return .system("Used by macOS or an Apple app, which may lose settings or data") }
+        if r.count >= 2, r[0] == "Library", let m = StorageGuide.macFolders[r[1]] { return .system(m.what) }
         if caches.contains(where: { rel == $0 || rel.hasPrefix($0 + "/") }) { return .safe }
         if ["Library/Containers", "Library/Group Containers"].contains(rel) { return .warn("Data of all your apps, Apple's included") }
         if r.contains(where: { c in libraries.contains { c.lowercased().hasSuffix($0) } }) { return .warn("A media library. All photos or music in it go too") }

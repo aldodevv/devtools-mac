@@ -82,6 +82,32 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(s.count, 3); XCTAssertEqual(s.first { $0.key == EnergyScope.macOS }?.percent, 20)
         XCTAssertEqual(l.shares(hours: 1, batteryOnly: false, system: true, now: now).count, 2)
     }
+    func testStorageGuide() {
+        let h = "/Users/me", rule = { StoragePolicy.rule($0, home: h) }, facts = { StorageGuide.facts($0, home: h, owner: $1) }
+        for p in ["Library/Metadata", "Library/Daemon Containers", "Library/Keychains/x", "Library/Containers/com.apple.mail", "Library/Caches/com.apple.Safari", "Library/Biome/a"] { XCTAssertTrue(rule(h + "/" + p).isSystem, p) }
+        for p in ["/Library/Fonts", "/Library/Preferences/com.apple.x.plist"] { XCTAssertTrue(rule(p).isSystem, p) }
+        for p in ["/Library/Java", "/Library/iXGuard", "/Library/Application Support/Acme", h + "/Library/Containers", h + "/.ssh", h + "/Library/Caches/com.apple.dt.Xcode"] { XCTAssertFalse(rule(p).isSystem, p); XCTAssertNotNil(rule(p).warning, p) }
+        for p in ["Library/Android", "Library/pnpm", "Library/DBeaverData", "Library/Containers/com.acme.app"] { XCTAssertEqual(rule(h + "/" + p), .ask, p) }
+        XCTAssertEqual(StorageGuide.bundleID("com.acme.app.plist"), "com.acme.app")
+        XCTAssertEqual(StorageGuide.bundleID("group.com.acme.app"), "com.acme.app")
+        XCTAssertEqual(StorageGuide.bundleID("UBF8T346G9.com.microsoft.teams"), "com.microsoft.teams")
+        XCTAssertNil(StorageGuide.bundleID("Google")); XCTAssertNil(StorageGuide.bundleID("zoom.us"))
+        XCTAssertEqual(StorageGuide.entry(h + "/Library/Application Support/Acme/a/b", home: h)?.name, "Acme")
+        XCTAssertNil(StorageGuide.entry(h + "/Library/Containers", home: h)); XCTAssertNil(StorageGuide.entry(h + "/code/x", home: h))
+        XCTAssertTrue(facts(h + "/Library/Caches/com.acme", .app("Acme")).effect.hasPrefix("Nothing is lost. Acme"))
+        XCTAssertTrue(facts(h + "/Library/Application Support/Acme", .app("Acme")).effect.contains("starts like new"))
+        XCTAssertTrue(facts(h + "/Library/Application Support/Acme", .missing("Acme")).what.contains("no installed app"))
+        XCTAssertTrue(facts(h + "/Library/Metadata", .macOS).what.contains("Spotlight"))
+        XCTAssertTrue(facts("/Library/iXGuard", .none).effect.hasPrefix("iXGuard and everything"))
+        XCTAssertTrue(facts("/Applications/Acme.app", .app("Acme")).effect.hasPrefix("Acme is gone"))
+        XCTAssertTrue(facts(h + "/.gradle/daemon", .none).what.hasPrefix("Part of this: gradle"))
+        XCTAssertEqual(StorageGuide.family(h + "/.cargo", home: h), [h + "/.rustup"]); XCTAssertTrue(StorageGuide.family(h + "/x", home: h).isEmpty)
+        XCTAssertTrue(StorageGuide.disposable(h + "/Library/Caches/com.acme", home: h)); XCTAssertFalse(StorageGuide.disposable(h + "/Library/Android", home: h))
+    }
+    func testAdminRemoveQuotes() {
+        XCTAssertEqual(AdminRemove.shell(["/a b", "/it's $(x)"]), "/bin/rm -rf -- '/a b' '/it'\\''s $(x)'")
+        XCTAssertTrue(AdminRemove.script(["/a\"b\\c"]).contains("'/a\\\"b\\\\c'"))
+    }
     func testTrashRules() {
         let r = { StoragePolicy.rule($0, home: "/Users/me") }
         for p in ["/Users/me/Library/Caches/com.acme", "/Users/me/Library/Developer/Xcode/DerivedData", "/Users/me/.npm/_cacache", "/Users/me/.cache", "/Users/me/.cache/uv"] { XCTAssertEqual(r(p), .safe, p) }

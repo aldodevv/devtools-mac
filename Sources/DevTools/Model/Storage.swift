@@ -61,6 +61,18 @@ struct StorageRow: Identifiable, Equatable {
     var depth = 0
 }
 
+/// Everything the info panel and the confirmation say about one item.
+struct StorageInfo {
+    let url: URL, name: String, bytes: UInt64, rule: TrashRule, owner: StorageOwner, facts: StorageFacts
+    var app: InstalledApp?
+    var running = false
+}
+/// Something that belongs to the same app or tool.
+struct RelatedItem: Identifiable, Sendable {
+    var id: String { url.path }
+    let url: URL, bytes: UInt64, isApp: Bool
+}
+
 enum StorageFilter: Hashable { case all, safe, kind(StorageKind) }
 
 @MainActor @Observable
@@ -82,11 +94,17 @@ final class StorageStore {
     var picked: Set<String> = []
     var message: String?
     private(set) var failures: [URL] = []
+    /// The failed items were meant to be deleted, not moved.
+    private(set) var failedForGood = false
     private(set) var moving = false
     private var top: [DiskNode] = []
     /// Built into macOS. Shown so nothing looks hidden, but macOS keeps it on a sealed, read-only volume.
     private var system: [DiskNode] = []
     private var apps: [String: InstalledApp] = [:]
+    /// Which app a file belongs to, by path. The surest match wins.
+    @ObservationIgnored private var owners: [String: String] = [:]
+    /// Sizes of related items that are not in the list.
+    private var measured: [String: UInt64] = [:]
     @ObservationIgnored private var flag = CancelFlag()
 
     var used: UInt64 { total > free ? total - free : 0 }
@@ -120,7 +138,7 @@ final class StorageStore {
         guard !scanning else { return }
         scanning = true; scanned = false; message = nil; failures = []; refreshVolume()
         let f = CancelFlag(); flag = f
-        kinds = [:]; children = [:]; denied = 0; top = []; system = []; leftovers = [:]; safeNodes = []; expanded = []; picked = []
+        kinds = [:]; children = [:]; denied = 0; top = []; system = []; leftovers = [:]; owners = [:]; measured = [:]; safeNodes = []; expanded = []; picked = []
         await Uninstaller.shared.load()
         let list = Uninstaller.shared.apps
         apps = Dictionary(list.map { ($0.url.path, $0) }, uniquingKeysWith: { a, _ in a })
@@ -148,6 +166,8 @@ final class StorageStore {
             let found = await Task.detached(priority: .utility) { Uninstaller.searchAll(list) }.value
             var owner: [String: [(String, MatchReason)]] = [:]
             for (app, items) in found { for (u, r) in items { owner[u.path, default: []].append((app, r)) } }
+            let rank: [MatchReason: Int] = [.bundleID: 0, .bundlePrefix: 1, .appGroup: 2, .name: 3]
+            owners = owner.compactMapValues { $0.min { (rank[$0.1]!, $0.0) < (rank[$1.1]!, $1.0) }?.0 }
             await DiskScan.measure(owner.keys.map { URL(filePath: $0) }, flag: f) { [self] n, _ in
                 await MainActor.run { for (app, r) in owner[n.url.path] ?? [] { leftovers[app, default: []].append(Leftover(url: n.url, reason: r, bytes: n.bytes)) } }
             }
@@ -176,6 +196,12 @@ final class StorageStore {
     }
 
     #if DEBUG
+    func debugOwners() async {
+        await Uninstaller.shared.load()
+        apps = Dictionary(Uninstaller.shared.apps.map { ($0.url.path, $0) }, uniquingKeysWith: { a, _ in a })
+        for (a, l) in Uninstaller.searchAll(Uninstaller.shared.apps) { for (u, r) in l { owners[u.path] = a; leftovers[a, default: []].append(Leftover(url: u, reason: r, bytes: 0)) } }
+        leftovers = leftovers.mapValues { $0.map { Leftover(url: $0.url, reason: $0.reason, bytes: 1_000_000) } }
+    }
     /// Real apps and made-up folders, so a render never reads private folders.
     func debugFill() async {
         refreshVolume(); await Uninstaller.shared.load()
@@ -234,7 +260,68 @@ final class StorageStore {
         return out
     }
 
+    // MARK: What it is
+
+    private func app(for path: String) -> InstalledApp? {
+        var p = path
+        while p.count > 1 { if let a = apps[p] ?? owners[p].flatMap({ apps[$0] }) { return a }; p = (p as NSString).deletingLastPathComponent }
+        return nil
+    }
+    func info(_ path: String) -> StorageInfo {
+        let h = Self.home.path, rule = StoragePolicy.rule(path, home: h), u = URL(filePath: path)
+        var a = app(for: path), owner = StorageOwner.none
+        let entry = StorageGuide.entry(path, home: h)
+        if let a { owner = .app(a.name) } else if rule.isSystem || path.hasPrefix("/System/") { owner = .macOS }
+        else if let e = entry {
+            // Extensions carry the ID of their app plus a suffix, so look it up from the longest name to the shortest.
+            var id = StorageGuide.bundleID(e.name)
+            while let i = id, a == nil {
+                if let f = NSWorkspace.shared.urlForApplication(withBundleIdentifier: i) {
+                    a = apps[f.path] ?? InstalledApp(url: f, bundleID: i, name: f.deletingPathExtension().lastPathComponent, version: "")
+                }
+                let p = i.split(separator: "."); id = p.count > 3 ? p.dropLast().joined(separator: ".") : nil
+            }
+            owner = a.map { .app($0.name) } ?? .missing(e.name)
+        }
+        let open = a.map { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty } ?? false
+        return StorageInfo(url: u, name: u.pathExtension == "app" ? u.deletingPathExtension().lastPathComponent : u.lastPathComponent, bytes: sizes[path] ?? 0, rule: rule, owner: owner,
+                           facts: StorageGuide.facts(path, home: h, owner: owner), app: a, running: open)
+    }
+    /// What else belongs to the same app or tool. The app itself comes first.
+    func related(_ path: String) async -> [RelatedItem] {
+        let h = Self.home.path, i = info(path)
+        var urls: [URL] = StorageGuide.family(path, home: h).map { URL(filePath: $0) }
+        if let a = i.app {
+            urls.append(a.url)
+            if let l = leftovers[a.id] { urls += l.map(\.url) } else { urls += await Task.detached { Uninstaller.related(id: a.bundleID, name: a.name) }.value }
+        } else if !i.rule.isSystem, i.owner != .macOS {
+            // A main folder like Containers is not a name to search for.
+            let parent = i.url.deletingLastPathComponent().path, name = StorageGuide.entry(path, home: h)?.name ?? (parent == "/Library" || parent == h + "/Library" || parent == h && i.name.hasPrefix(".") ? i.name : "")
+            if !name.isEmpty, !StorageGuide.isShared(name) {
+                let id = StorageGuide.bundleID(name) ?? "", plain = id.isEmpty ? String(name.drop { $0 == "." }) : ""
+                urls += await Task.detached { Uninstaller.related(id: id, name: plain) }.value
+            }
+        }
+        var seen = Set<String>()
+        urls = urls.filter { u in
+            let p = u.path
+            return p != path && !path.hasPrefix(p + "/") && !p.hasPrefix(path + "/") && StoragePolicy.rule(p, home: h).allowed && seen.insert(p).inserted && FileManager.default.fileExists(atPath: p)
+        }
+        let known = sizes
+        await DiskScan.measure(urls.filter { known[$0.path] == nil }, flag: CancelFlag()) { [self] n, _ in await MainActor.run { measured[n.id] = n.bytes } }
+        let s = sizes
+        return urls.map { RelatedItem(url: $0, bytes: s[$0.path] ?? 0, isApp: $0.path == i.app?.url.path) }.sorted { ($0.isApp ? 0 : 1, $1.bytes, $0.id) < ($1.isApp ? 0 : 1, $0.bytes, $1.id) }
+    }
+    /// Related items of everything that is ticked, without what is already ticked or only a cache.
+    func suggestions() async -> [RelatedItem] {
+        var out: [RelatedItem] = []
+        for p in pickedRoots.prefix(20) where !StorageGuide.disposable(p, home: Self.home.path) { for r in await related(p) where !isPicked(r.id) && !out.contains(where: { $0.id == r.id }) { out.append(r) } }
+        return out
+    }
+
     // MARK: Picking
+
+    func set(_ path: String, _ on: Bool) { if on { picked.insert(path) } else { picked.remove(path); release(path) } }
 
     /// Ticking an app also ticks what surely belongs to it, and opens the row so nothing is hidden.
     func pick(_ r: StorageRow, _ on: Bool) {
@@ -253,12 +340,9 @@ final class StorageStore {
             if id.hasPrefix(c.id + "/") { picked.insert(c.id); release(id) } else { picked.insert(c.id) }
         }
     }
-    /// What the user should read before confirming.
-    var warnings: [String] {
-        pickedRoots.compactMap { p in StoragePolicy.rule(p, home: Self.home.path).warning.map { "\((p as NSString).lastPathComponent): \($0)." } }
-    }
-    func isPicked(_ r: StorageRow) -> Bool {
-        var p = r.id
+    func isPicked(_ r: StorageRow) -> Bool { isPicked(r.id) }
+    func isPicked(_ path: String) -> Bool {
+        var p = path
         while p.count > 1 { if picked.contains(p) { return true }; p = (p as NSString).deletingLastPathComponent }
         return false
     }
@@ -267,17 +351,31 @@ final class StorageStore {
         var s: [String: UInt64] = [:]
         for n in top + safeNodes + children.values.joined() { s[n.id] = n.bytes }
         for l in leftovers.values.joined() { s[l.id] = l.bytes }
-        return s
+        return s.merging(measured) { a, _ in a }
     }
     var pickedRoots: [String] { StoragePolicy.roots(picked).filter { StoragePolicy.rule($0, home: Self.home.path).allowed } }
     var pickedBytes: UInt64 { let s = sizes; return pickedRoots.reduce(0) { $0 + (s[$1] ?? 0) } }
 
-    func trash() async {
+    func remove(forGood: Bool) async {
         let roots = pickedRoots
         for p in roots { if let a = apps[p], !NSRunningApplication.runningApplications(withBundleIdentifier: a.bundleID).isEmpty { message = "Quit \(a.name) first."; return } }
         moving = true
-        let s = sizes, r = await Trash.move(roots.map { URL(filePath: $0) })
-        failures = r.failed.map(\.0); finish(Set(r.moved.map(\.path)), s)
+        let s = sizes, urls = roots.map { URL(filePath: $0) }
+        let r = forGood ? await Trash.delete(urls) : await Trash.move(urls)
+        failures = r.failed.map(\.0); failedForGood = forGood; finish(Set(r.moved.map(\.path)), s, forGood: forGood)
+        if forGood, !failures.isEmpty { await deleteAsAdmin() }
+    }
+    /// macOS asks for the password itself, so DevTools never sees it.
+    func deleteAsAdmin() async {
+        // A folder on the way that is a link could lead somewhere else, so those are left alone.
+        let urls = failures.filter { let d = $0.deletingLastPathComponent(); return d.resolvingSymlinksInPath().path == d.path && StoragePolicy.rule($0.path, home: Self.home.path).allowed }
+        guard !urls.isEmpty else { return }
+        moving = true
+        let s = sizes, before = message, r = await Shell.script(AdminRemove.script(urls.map(\.path)))
+        let gone = Set(urls.map(\.path).filter { !Trash.exists($0) })
+        failures.removeAll { gone.contains($0.path) }
+        finish(gone, s, forGood: true)
+        if gone.isEmpty { message = r.output.contains("-128") ? before : "macOS did not allow it." }
     }
     /// Finder asks for the administrator password itself, so DevTools never sees it.
     func trashWithFinder() async {
@@ -287,7 +385,7 @@ final class StorageStore {
         finish(gone, s)
         if gone.isEmpty { message = r.ok ? "Nothing was moved." : "Finder did not move it. \(r.output.contains("-1743") ? "Allow Finder for DevTools in Automation settings." : "")" }
     }
-    private func finish(_ gone: Set<String>, _ s: [String: UInt64]) {
+    private func finish(_ gone: Set<String>, _ s: [String: UInt64], forGood: Bool = false) {
         let isGone = { (p: String) in gone.contains { p == $0 || p.hasPrefix($0 + "/") } }
         for p in gone { let k = Self.kind(URL(filePath: p)), b = s[p] ?? 0; kinds[k] = (kinds[k] ?? 0) > b ? kinds[k]! - b : 0 }
         // Folders around a removed item got smaller too.
@@ -300,7 +398,8 @@ final class StorageStore {
         children = children.mapValues { $0.filter { !isGone($0.id) } }
         leftovers = leftovers.mapValues { $0.filter { !isGone($0.id) } }
         picked = []
-        message = gone.isEmpty ? nil : "Moved \(Fmt.bytes(gone.reduce(0) { $0 + (s[$1] ?? 0) })) to the Trash. The space is free once you empty it."
+        if forGood { refreshVolume() }
+        message = gone.isEmpty ? nil : forGood ? "Deleted \(Fmt.bytes(gone.reduce(0) { $0 + (s[$1] ?? 0) })) for good." : "Moved \(Fmt.bytes(gone.reduce(0) { $0 + (s[$1] ?? 0) })) to the Trash. The space is free once you empty it."
         moving = false
     }
 }
@@ -309,6 +408,20 @@ enum Trash {
     @discardableResult static func finder(_ urls: [URL]) async -> Shell.Result {
         let list = urls.map { "POSIX file \"\($0.path.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         return await Shell.script("with timeout of 600 seconds\ntell application id \"com.apple.finder\" to delete {\(list)}\nend timeout")
+    }
+    /// Also true for a link that leads nowhere.
+    static func exists(_ path: String) -> Bool { (try? FileManager.default.attributesOfItem(atPath: path)) != nil }
+    /// Gone at once, without the Trash. Items of another owner are left whole, not half deleted.
+    static func delete(_ urls: [URL]) async -> (moved: Set<URL>, failed: [(URL, String)]) {
+        await Task.detached(priority: .userInitiated) {
+            var gone = Set<URL>(), failed: [(URL, String)] = []
+            for u in urls {
+                let owner = (try? FileManager.default.attributesOfItem(atPath: u.path))?[.ownerAccountID] as? NSNumber
+                guard owner?.uint32Value == getuid(), access(u.deletingLastPathComponent().path, W_OK) == 0 else { failed.append((u, "administrator")); continue }
+                do { try FileManager.default.removeItem(at: u); gone.insert(u) } catch { failed.append((u, error.localizedDescription)) }
+            }
+            return (gone, failed)
+        }.value
     }
     /// Everything is recoverable. Items that need an administrator are reported, never forced.
     static func move(_ urls: [URL]) async -> (moved: Set<URL>, failed: [(URL, String)]) {

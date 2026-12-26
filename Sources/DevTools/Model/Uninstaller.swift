@@ -35,13 +35,24 @@ final class Uninstaller {
         }.value
     }
 
-    /// Reads every folder once and matches all apps against it.
-    nonisolated static func searchAll(_ apps: [InstalledApp]) -> [String: [(URL, MatchReason)]] {
+    /// Everything in the folders where apps keep data, with the name to match on.
+    nonisolated static func entries() -> [(URL, String)] {
         let user = ["Application Support", "Caches", "Preferences", "Preferences/ByHost", "Containers", "Group Containers", "Logs", "Saved Application State", "HTTPStorages",
                     "WebKit", "LaunchAgents", "Application Scripts", "Cookies", "Logs/DiagnosticReports"].map { URL.homeDirectory.appending(path: "Library/\($0)") }
         let system = ["Application Support", "Caches", "Preferences", "LaunchAgents", "LaunchDaemons", "PrivilegedHelperTools", "Logs"].map { URL(filePath: "/Library/\($0)") }
         var entries = (user + system).flatMap(DiskScan.children).map { ($0, $0.lastPathComponent) }
         entries += DiskScan.children(URL.homeDirectory).filter { $0.lastPathComponent.hasPrefix(".") }.map { ($0, String($0.lastPathComponent.dropFirst())) }
+        return entries
+    }
+    /// Other files of something that is not an installed app.
+    nonisolated static func related(id: String, name: String) -> [URL] {
+        let me = AppIdentity(bundleID: id, names: [name].filter { !$0.isEmpty })
+        return entries().filter { LeftoverMatcher.match($0.1, app: me) != nil }.map(\.0)
+    }
+
+    /// Reads every folder once and matches all apps against it.
+    nonisolated static func searchAll(_ apps: [InstalledApp]) -> [String: [(URL, MatchReason)]] {
+        let entries = entries()
         let ids = Set(apps.map(\.bundleID))
         return Dictionary(apps.map { app in
             let info = Bundle(url: app.url)?.infoDictionary ?? [:]

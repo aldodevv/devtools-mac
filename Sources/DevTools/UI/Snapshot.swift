@@ -32,6 +32,34 @@ enum Snapshot {
         await shoot(IslandView(), m.size, dir.appending(path: "island-closed.png"), wait: 0.6)
         exit(0)
     }
+    /// `DevTools --deletetest`: deletes only files it makes itself, in a new temporary folder.
+    static func deleteTest() async {
+        let f = FileManager.default, d = f.temporaryDirectory.resolvingSymlinksInPath().appending(path: "devtools-\(UUID().uuidString)")
+        let a = d.appending(path: "a"), keep = d.appending(path: "keep"), link = d.appending(path: "link"), odd = d.appending(path: "it's $(touch x) \"q\" \\ ;b"), locked = d.appending(path: "ro")
+        for x in [a, keep, odd, locked] { try! f.createDirectory(at: x, withIntermediateDirectories: true); try! Data([1]).write(to: x.appending(path: "f")) }
+        try! f.createSymbolicLink(at: link, withDestinationURL: keep); let inside = locked.appending(path: "f"); chmod(locked.path, 0o555)
+        let r = await Trash.delete([a, link, inside, URL(filePath: "/Applications/Safari.app/none")])
+        print("deleted", r.moved.map(\.lastPathComponent).sorted(), "left", r.failed.map(\.0.lastPathComponent), "link target kept", Trash.exists(keep.path + "/f"), "locked kept", Trash.exists(inside.path))
+        let sh = await Shell.script(AdminRemove.script([odd.path]).replacingOccurrences(of: " with administrator privileges", with: "").replacingOccurrences(of: " with prompt \"DevTools wants to delete 1 item for good.\"", with: ""))
+        print("odd name gone", !Trash.exists(odd.path), "status", sh.status, sh.output, "nothing else ran", !Trash.exists(d.path + "/x"), "rest", (try? f.contentsOfDirectory(atPath: d.path))?.sorted() ?? [])
+        chmod(locked.path, 0o755); try? f.removeItem(at: d); exit(0)
+    }
+    /// `DevTools --storageinfo <folder>`: what the info panel says about real items. Moves nothing.
+    static func storageInfo(_ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let s = StorageStore.shared, h = URL.homeDirectory.path
+        await s.debugOwners()
+        for p in ["/Applications/Dia.app", h + "/Library/Application Support/Dia", h + "/Library/Caches/company.thebrowser.dia", h + "/Library/Application Support/Kiro", h + "/Library/Application Support/GitKrakenCLI", h + "/Library/Application Support/PAB", h + "/Library/PAB",
+                  h + "/Library/Containers/com.microsoft.Word", h + "/Library/Group Containers/BJ4HAAB9B3.ZoomClient3rd", "/Library/iXGuard", "/Library/Java", h + "/Library/Android", h + "/.gradle", h + "/Library/Metadata", h + "/Library/Containers", h + "/code"] where FileManager.default.fileExists(atPath: p) {
+            let i = s.info(p), t = Date(), r = await s.related(p)
+            print("\n\(p.replacingOccurrences(of: h, with: "~")) | \(i.owner)\(i.running ? " open" : "")\(i.rule.isSystem ? " MACOS" : i.rule.warning != nil ? " warn" : "")\n  \(i.facts.what). -> \(i.facts.effect)\n  related \(r.count), \(Int(Date.now.timeIntervalSince(t) * 1000)) ms:", r.map { "\($0.url.path.replacingOccurrences(of: h, with: "~")) \(Fmt.bytes($0.bytes))" }.joined(separator: " | "))
+        }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await shoot(StorageAbout(path: h + "/Library/Application Support/Dia").background(.background), CGSize(width: 380, height: 620), dir.appending(path: "about.png"), wait: 4)
+        s.picked = [h + "/Library/Metadata", h + "/Library/Application Support/Dia", "/Library/iXGuard"]
+        await shoot(TrashSheet(mode: .forGood).background(.background), CGSize(width: 520, height: 760), dir.appending(path: "sheet.png"), wait: 6)
+        exit(0)
+    }
     /// Reads real data and changes nothing.
     static func selftest() async {
         let r = HardwareReader(); _ = await r.read(); try? await Task.sleep(for: .seconds(1.5)); let h = await r.read()
