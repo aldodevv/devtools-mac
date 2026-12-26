@@ -63,6 +63,18 @@ enum Snapshot {
         print("odd name gone", !Trash.exists(odd.path), "status", sh.status, sh.output, "nothing else ran", !Trash.exists(d.path + "/x"), "rest", (try? f.contentsOfDirectory(atPath: d.path))?.sorted() ?? [])
         chmod(locked.path, 0o755); try? f.removeItem(at: d); exit(0)
     }
+    /// `DevTools --pintest <dir>`: run twice with DEVTOOLS_PINS set to an own folder. Pins, then finds the pin again.
+    static func pinTest(_ dir: URL) async {
+        guard ProcessInfo.processInfo.environment["DEVTOOLS_PINS"] != nil else { print("set DEVTOOLS_PINS"); exit(1) }
+        let c = ClipboardStore.shared; print("pins at start", c.history.pinned.count)
+        let first = c.history.pinned.isEmpty
+        for i in 1...12 { c.debugAdd("Item \(i)"); if first, i == 1 { c.pin(c.history.items[0], true) } }
+        print("pinned", c.history.pinned.count, "recent", c.history.recent.count)
+        IslandModel.shared.expanded = true; IslandModel.shared.tab = .clipboard
+        await shoot(IslandView(), IslandModel.open, dir.appending(path: "pin.png"), wait: 0.8)
+        if !first { c.pin(c.history.pinned[0], false); print("after unpin", c.history.pinned.count) }
+        exit(0)
+    }
     /// `DevTools --servertest <port>`: restarts and stops the given server, which must be a throwaway one.
     static func serverTest(_ port: Int) async {
         let l = LocalPorts.shared; await l.load()

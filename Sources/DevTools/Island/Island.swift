@@ -1,4 +1,5 @@
 import AppKit
+import DevToolsCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -425,15 +426,31 @@ private struct ClipTab: View {
         if store.history.items.isEmpty { Hint(icon: "doc.on.clipboard", text: "What you copy shows up here") } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(store.history.items) { c in
-                        Button { store.write(c.content); HUD.show("Copied", "checkmark") } label: {
-                            ClipPreview(clip: c).font(.caption).padding(9).frame(width: 118, height: 92, alignment: .topLeading)
-                                .background(.white.opacity(0.1), in: .rect(cornerRadius: 12)).contentShape(.rect)
-                        }.buttonStyle(.plain)
-                    }
-                }
+                    // Pinned items first, so they are always in reach.
+                    ForEach(store.history.pinned + store.history.recent) { ClipCard(clip: $0) }
+                }.animation(.smooth(duration: 0.25), value: store.history.pinned.map(\.id))
             }
         }
+    }
+}
+
+/// Click copies. The pin shows on hover, and stays visible while the item is pinned.
+private struct ClipCard: View {
+    let clip: Clip
+    @State private var hover = false
+    var body: some View {
+        Button { ClipboardStore.shared.write(clip.content); HUD.show("Copied", "checkmark") } label: {
+            ClipPreview(clip: clip).font(.caption).padding(9).frame(width: 118, height: 92, alignment: .topLeading)
+                .background(.white.opacity(hover ? 0.16 : 0.1), in: .rect(cornerRadius: 12)).contentShape(.rect)
+        }.buttonStyle(.plain)
+        .overlay(alignment: .bottomTrailing) {
+            Button { ClipboardStore.shared.pin(clip, !clip.pinned) } label: {
+                Image(systemName: clip.pinned ? "pin.fill" : "pin").font(.system(size: 11, weight: .semibold)).foregroundStyle(clip.pinned ? .orange : .white)
+                    .frame(width: 24, height: 24).background(.black.opacity(0.65), in: .circle).contentShape(.circle)
+            }.buttonStyle(.plain).padding(5).opacity(hover || clip.pinned ? 1 : 0)
+            .help(clip.pinned ? "Unpin" : "Pin").accessibilityLabel(clip.pinned ? "Unpin" : "Pin")
+        }
+        .onHover { hover = $0 }
     }
 }
 

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--islandframes" { Task { await Snapshot.islandFrames(URL(filePath: CommandLine.arguments[2])) }; return }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--servertest", let n = Int(CommandLine.arguments[2]) { Task { await Snapshot.serverTest(n) }; return }
         if CommandLine.arguments.contains("--pickertest") { Task { RegionPicker.show { print("picked", $0) }; for _ in 0..<4 { try? await Task.sleep(for: .milliseconds(400)); print(RegionPicker.debugState()) }; RegionPicker.debugClose(); print("closed"); exit(0) }; return }
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--pintest" { let u = URL(filePath: CommandLine.arguments[2]); Task { await Snapshot.pinTest(u) }; return }
         if CommandLine.arguments.contains("--devclean") { Task { await Snapshot.devClean() }; return }
         if CommandLine.arguments.contains("--deletetest") { Task { await Snapshot.deleteTest() }; return }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--storageinfo" { Task { await Snapshot.storageInfo(URL(filePath: CommandLine.arguments[2])) }; return }
