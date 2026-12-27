@@ -139,6 +139,10 @@ actor HardwareReader {
         power = Self.key("PSTR"); batt = Self.key("TB0T"); ssd = Self.key("TH0x")
     }
 
+    func fans() -> [FanReading] {
+        prepare()
+        return fanKeys.enumerated().map { FanReading(id: $0.offset, rpm: Self.value($0.element.rpm) ?? 0, min: $0.element.min, max: $0.element.max) }
+    }
     /// Just the CPU temperature, for the menu bar.
     func temperature() -> Double? {
         prepare()
@@ -164,7 +168,7 @@ actor HardwareReader {
         if !g.isEmpty { s.gpuTemp = g.reduce(0, +) / Double(g.count) }
         s.hottest = (c + g).max()
         s.batteryTemp = Self.value(batt); s.ssdTemp = Self.value(ssd); s.watts = Self.value(power)
-        s.fans = fanKeys.enumerated().map { FanReading(id: $0.offset, rpm: Self.value($0.element.rpm) ?? 0, min: $0.element.min, max: $0.element.max) }
+        s.fans = fans()
         s.battery = Self.battery()
         return s
     }

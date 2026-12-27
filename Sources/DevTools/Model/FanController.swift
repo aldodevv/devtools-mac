@@ -35,6 +35,13 @@ final class FanController {
         guard helper == .ready, choice == .auto else { return }
         choice = UserDefaults.standard.string(forKey: "fan.choice").flatMap(Choice.init) ?? .cool
     }
+    /// Called while the CPU is hot. If the fan is not doing what was asked, asks again.
+    func ensure(cpu: Double, fan: FanReading?) {
+        guard !working else { return }
+        if choice == .auto { return resume() }
+        guard choice == .cool, cpu >= above, let fan, fan.rpm < fan.min + (fan.max - fan.min) * 0.3 else { return }
+        send()
+    }
     func enable() {
         error = nil
         do { try service.register() } catch { self.error = service.status == .requiresApproval ? nil : error.localizedDescription }

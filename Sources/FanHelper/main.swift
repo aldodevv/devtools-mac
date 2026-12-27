@@ -3,7 +3,10 @@
 import CShim
 import DevToolsCore
 import Foundation
+import os
 import Security
+
+let log = Logger(subsystem: AppID.fanHelper, category: "fan")
 
 func key(_ name: String) -> dt_smc_key? {
     var k = dt_smc_key()
@@ -26,6 +29,7 @@ final class Fans {
     private var timer: DispatchSourceTimer?
     private var smooth: Double?
     private var gate = CoolGate()
+    private var retryAt = 0.0
 
     init() {
         let count = key("FNum").flatMap(read).map(Int.init) ?? 0
@@ -54,10 +58,19 @@ final class Fans {
         if timer == nil {
             let t = DispatchSource.makeTimerSource(queue: queue)
             t.schedule(deadline: .now() + 3, repeating: 3, leeway: .milliseconds(500))
-            t.setEventHandler { [weak self] in if self?.tick() == false { self?.restore() } }
+            t.setEventHandler { [weak self] in self?.step() }
             t.resume(); timer = t
         }
         return nil
+    }
+
+    /// One failed reading or write, for example while the Mac wakes, must not end cooling for good:
+    /// macOS gets the fan back for a moment, then this tries again.
+    private func step() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= retryAt, !tick() else { return }
+        log.error("could not control the fan, trying again in 15 seconds")
+        release(); smooth = nil; retryAt = now + 15
     }
 
     private func tick() -> Bool {
@@ -67,7 +80,9 @@ final class Fans {
         smooth = smooth.map { $0 * 0.7 + avg * 0.3 } ?? avg
         if case .cool(let above, _) = mode {
             let was = gate.on
-            guard gate.update(average: avg, smooth: smooth!, hottest: t.max()!, above: above, now: ProcessInfo.processInfo.systemUptime) else { if was { release() }; return true }
+            let on = gate.update(average: avg, smooth: smooth!, hottest: t.max()!, above: above, now: ProcessInfo.processInfo.systemUptime)
+            if on != was { log.notice("cooling \(on ? "on" : "off", privacy: .public) at \(Int(avg)) degrees") }
+            guard on else { if was { release() }; return true }
         }
         if !FileManager.default.fileExists(atPath: marker) { FileManager.default.createFile(atPath: marker, contents: nil) }
         for f in fans {
@@ -90,7 +105,7 @@ final class Fans {
     }
 
     func restore() {
-        mode = .automatic; smooth = nil
+        mode = .automatic; smooth = nil; retryAt = 0
         timer?.cancel(); timer = nil
         release()
     }
@@ -140,6 +155,14 @@ func ownTeam() -> String? {
           SecCodeCopySigningInformation(stat, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
     return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
 }
+
+#if DEBUG
+// Without root every write is refused, which shows that a failure is retried.
+if CommandLine.arguments.contains("--retrytest") {
+    let f = Fans(); f.queue.async { print("set:", f.set(.cool(above: 30, percent: 80)) ?? "ok") }
+    RunLoop.main.run(until: .now + 42); exit(0)
+}
+#endif
 
 // Without a team there is no way to tell our app from any other caller, so refuse to run.
 guard let team = ownTeam(), team.allSatisfy({ $0.isLetter || $0.isNumber }) else {

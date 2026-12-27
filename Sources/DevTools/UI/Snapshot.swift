@@ -25,7 +25,7 @@ enum Snapshot {
         await shoot(ClipPickerView(), nil, dir.appending(path: "picker.png"), wait: 1)
         BatteryGuard.shared.debugAlert("/Applications/Vorssaint.app"); await shoot(GuardView(), nil, dir.appending(path: "guard.png"), wait: 0.6)
         await Switcher.shared.debugFill(); await shoot(SwitcherView(width: 1200, height: 700), CGSize(width: 900, height: 290), dir.appending(path: "switcher.png"), wait: 0.6)
-        HeatGuard.shared.debugAlert(.init(temp: 88, apps: [.init(app: "/Applications/Dia.app", share: 71), .init(app: "/Applications/Vorssaint.app", share: 12)])); await shoot(HeatView(), nil, dir.appending(path: "heat.png"), wait: 0.6)
+        HeatGuard.shared.debugAlert(.init(temp: 88, apps: [.init(app: "/Applications/Dia.app", share: 71), .init(app: "/Applications/Vorssaint.app", share: 12)], rpm: 6550)); await shoot(HeatView(), nil, dir.appending(path: "heat.png"), wait: 0.6)
         Agenda.shared.debugFill(); Builds.shared.debugFill()
         let m = IslandModel.shared
         m.expanded = true

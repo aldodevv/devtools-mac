@@ -7,7 +7,7 @@ import Observation
 final class HeatGuard {
     static let shared = HeatGuard()
     struct Culprit: Equatable, Sendable { let app: String, share: Double }
-    struct Alert: Equatable { let temp: Double, apps: [Culprit] }
+    struct Alert: Equatable { let temp: Double, apps: [Culprit]; var rpm: Double? = nil }
     var limit: Double = UserDefaults.standard.object(forKey: "heat.limit") as? Double ?? 85 { didSet { UserDefaults.standard.set(limit, forKey: "heat.limit") } }
     private(set) var alert: Alert?
     @ObservationIgnored private var timer: Timer?
@@ -23,14 +23,17 @@ final class HeatGuard {
 
     /// Reading the temperature is cheap. Apps are only measured once it is really hot.
     private func check() {
-        guard !measuring, alert == nil, .now > quietUntil else { return }
+        guard !measuring else { return }
         measuring = true
         Task {
             defer { measuring = false }
-            guard let t = await Sampler.shared.reader.temperature(), t >= limit else { return }
+            guard let t = await Sampler.shared.reader.temperature() else { return }
+            // Also while the warning is quiet: the fan must do its work either way.
+            if Features.shared.has(.fans), t >= FanController.shared.above { FanController.shared.ensure(cpu: t, fan: await Sampler.shared.reader.fans().first) }
+            guard t >= limit, alert == nil, .now > quietUntil else { return }
             let apps = await Self.culprits(seconds: 10)
             guard timer != nil, let again = await Sampler.shared.reader.temperature(), again >= limit - 2 else { return }
-            alert = Alert(temp: max(t, again), apps: apps); quietUntil = .now.addingTimeInterval(900)
+            alert = Alert(temp: max(t, again), apps: apps, rpm: await Sampler.shared.reader.fans().first?.rpm); quietUntil = .now.addingTimeInterval(900)
             HeatPanel.show()
         }
     }
@@ -81,7 +84,7 @@ struct HeatView: View {
                     HStack(spacing: 10) { Image(nsImage: Icons.of(c.app)).resizable().frame(width: 22, height: 22); Text(EnergyTracker.name(c.app)).lineLimit(1).frame(width: 150, alignment: .leading); Meter(value: c.share / 100, height: 6); Text(Fmt.pct(c.share)).monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing) }
                 }
                 HStack {
-                    Text("Only a warning. Nothing is stopped.").font(.callout).foregroundStyle(.secondary); Spacer()
+                    Text(a.rpm.map { $0 < 1 ? "Fan off. No app is stopped." : "Fan at \(Int($0)) rpm. No app is stopped." } ?? "No app is stopped.").font(.callout).foregroundStyle(.secondary); Spacer()
                     Button("Quiet for 1 hour") { g.close(quiet: 1) }; Button("OK") { g.close() }.buttonStyle(.borderedProminent)
                 }
             }.padding(18).frame(width: 450).panelGlass(24).fixedSize().padding(10)
